@@ -1,0 +1,403 @@
+#!/usr/bin/env node
+// capture.mjs - one page of a live site, written to disk through the MiroMiro API.
+//
+//   node capture.mjs <url> [--framework html|tailwind|jsx|vue] [--out <dir>]
+//                          [--theme dark] [--by-section] [--max-credits 200]
+//                          [--skip design,fonts,shot,assets] [--asset-base /rebuild/]
+//   node capture.mjs <site> --list      the site's pages, grouped by layout (0 credits)
+//
+// What lands in <dir> (default .miromiro/<host>[-<path>]):
+//   page.json          the manifest: sections in page order, files, credits
+//   sections/NN-*.{html,css,jsx,vue}   one file per section, exactly as returned
+//   reference.html     the whole page assembled by MiroMiro, one self-contained file
+//   design/DESIGN.md   colors, type, spacing and components as a design file
+//   design/fonts.json  font families and files; design/images.json  the page's images
+//   shots/live-api.webp  the live page, full height, 1440 px wide
+//   assets/files/*     local copies of the images, videos and fonts the code uses
+//   assets/assets.json { remote address: file name }
+//
+// The code never passes through the model: it goes from the API to these files.
+import { mkdir, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { join, resolve, relative } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { fail, parseArgs, publicBase, readKey, rewriteAssets, sleep, slugify } from './lib.mjs'
+
+const API = (process.env.MIROMIRO_API_URL || 'https://miromiro.app/api/v1').replace(/\/$/, '')
+const KEYS_PAGE = 'https://miromiro.app/api/onboarding'
+const CODE_CREDITS = 10
+const EXT = { html: 'html', tailwind: 'html', jsx: 'jsx', vue: 'vue' }
+
+const { flags, rest } = parseArgs(process.argv.slice(2), ['by-section', 'help', 'list'])
+if (flags.help || !rest[0]) {
+  fail('Usage: node capture.mjs <url> [--framework html|tailwind|jsx|vue] [--out <dir>] [--theme dark]\n       [--by-section] [--max-credits 200] [--skip design,fonts,shot,assets] [--asset-base /rebuild/]', flags.help ? 0 : 1)
+}
+
+let pageUrl
+try { pageUrl = new URL(/^https?:\/\//i.test(rest[0]) ? rest[0] : `https://${rest[0]}`) } catch { fail(`Not a web address: ${rest[0]}`) }
+const framework = String(flags.framework || 'html').toLowerCase()
+if (!EXT[framework]) fail(`--framework must be html, tailwind, jsx or vue (got ${framework}). Elementor and Shopify files come one section at a time from /v1/code.`)
+const theme = flags.theme === 'dark' ? 'dark' : undefined
+const skip = new Set(String(flags.skip || '').split(',').map(s => s.trim()).filter(Boolean))
+const maxCredits = Number(flags['max-credits'] || 200)
+const hostSlug = slugify(pageUrl.hostname.replace(/^www\./, '') + (pageUrl.pathname.length > 1 ? '-' + pageUrl.pathname : ''), 60)
+const out = resolve(String(flags.out || join('.miromiro', hostSlug)))
+
+const KEY = readKey()
+if (!KEY) {
+  fail(`No MiroMiro API key found.\nSet MIROMIRO_API_KEY in the environment (or in the project's .env file).\nA key is free, 300 credits a month, no card: ${KEYS_PAGE}`, 2)
+}
+
+let spent = 0
+let remaining = null
+const spentBy = {}
+const notes = []
+
+async function api (path, params, { timeout = 200000, retries = 1 } = {}) {
+  const u = new URL(API + path)
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== false) u.searchParams.set(k, String(v))
+  for (let attempt = 0; ; attempt++) {
+    let res, body
+    try {
+      res = await fetch(u, {
+        headers: { Authorization: `Bearer ${KEY}`, 'User-Agent': 'rebuild-website-skill/0.1 (+capture.mjs)' },
+        signal: AbortSignal.timeout(timeout)
+      })
+      const text = await res.text()
+      try { body = JSON.parse(text) } catch { body = { message: text.slice(0, 300) } }
+    } catch (e) {
+      if (attempt < retries) { await sleep(2000); continue }
+      return { ok: false, status: 0, code: 'network', message: String(e?.message || e) }
+    }
+    if (res.ok) {
+      if (body?.usage) {
+        spent += Number(body.usage.creditsSpent || 0)
+        spentBy[path] = (spentBy[path] || 0) + Number(body.usage.creditsSpent || 0)
+        if (body.usage.remaining !== undefined && body.usage.remaining !== null) remaining = body.usage.remaining
+      }
+      return { ok: true, status: res.status, body }
+    }
+    const code = body?.data?.code || ''
+    const again = res.status === 500 || res.status === 504 || (res.status === 429 && code === 'rate_limited')
+    if (again && attempt < retries) { await sleep(res.status === 429 ? 20000 : 3000); continue }
+    return { ok: false, status: res.status, code, message: body?.message || body?.statusMessage || `HTTP ${res.status}` }
+  }
+}
+
+const base = { url: pageUrl.href, framework, theme }
+
+// --list: which pages a site has, before anything is spent on it.
+if (flags.list) {
+  const r = await api('/site/pages', { url: pageUrl.href }, { timeout: 60000 })
+  if (!r.ok) fail(`Could not list the pages (${r.status} ${r.code || ''}): ${r.message}`, 5)
+  const b = r.body
+  console.log([
+    b.summary,
+    '',
+    'One page per layout:',
+    ...(b.suggested || []).map(u => `  ${u}`),
+    ...(b.templates?.length ? ['', 'Pages that share a layout (one example is enough):', ...b.templates.map(t => `  ${String(t.pattern).padEnd(28)} x${t.count}   e.g. ${t.examples?.[0] || ''}`)] : []),
+    '',
+    `Listing is free. Capturing a page: ${b.creditsPerPage} credits with whole-page access, or ${CODE_CREDITS} per section with --by-section.`
+  ].join('\n'))
+  process.exit(0)
+}
+
+// ── 1. The page: every section as code ──────────────────────────────────────
+async function wholePage () {
+  let last
+  for (let round = 0; round < 8; round++) {
+    const r = await api('/site/page', base)
+    if (!r.ok) return r
+    last = r.body
+    if (last.complete !== false) break
+    console.error(`  ${last.sectionCount} sections so far, ${last.pending?.length || 0} to go...`)
+  }
+  return { ok: true, body: last }
+}
+
+async function sectionBySection () {
+  const first = await api('/code', base)
+  if (!first.ok) return first
+  const list = [...(first.body.sections || [])].sort((a, b) => (a.order || 0) - (b.order || 0)).slice(0, 14)
+  const sections = []
+  const skipped = []
+  const failed = []
+  let pagePreviewUrl = first.body.pagePreviewUrl
+  const todo = []
+  for (const s of list) {
+    if (s.selector === first.body.selector) sections.push({ ...first.body, order: s.order, label: s.label })
+    else todo.push(s)
+  }
+  if (!sections.length) sections.push({ ...first.body, order: 0, label: 'Hero' })
+  let planned = spent
+  const run = async () => {
+    for (;;) {
+      const s = todo.shift()
+      if (!s) return
+      if (planned + CODE_CREDITS > maxCredits) { skipped.push({ selector: s.selector, label: s.label }); continue }
+      planned += CODE_CREDITS
+      const r = await api('/code', { ...base, selector: s.selector })
+      if (!r.ok) {
+        planned -= CODE_CREDITS
+        failed.push({ selector: s.selector, label: s.label, error: r.message })
+        if (r.code === 'quota_exceeded') { skipped.push(...todo.splice(0).map(t => ({ selector: t.selector, label: t.label }))); return }
+        continue
+      }
+      if (!r.body.usage?.creditsSpent) planned -= CODE_CREDITS
+      sections.push({ ...r.body, order: s.order, label: s.label })
+      if (r.body.pagePreviewUrl) pagePreviewUrl = r.body.pagePreviewUrl
+      console.error(`  section ${sections.length}/${list.length}: ${String(s.label).slice(0, 50)}`)
+    }
+  }
+  await Promise.all([run(), run()])
+  sections.sort((a, b) => a.order - b.order)
+  return { ok: true, body: { url: first.body.url, framework, sections, sectionCount: sections.length, pagePreviewUrl, skipped: skipped.length ? skipped : undefined, failed: failed.length ? failed : undefined } }
+}
+
+console.error(`Capturing ${pageUrl.href} as ${framework}...`)
+let mode = 'page'
+let page = flags['by-section'] ? null : await wholePage()
+if (page && !page.ok && page.code === 'site_requires_plan' && !flags['by-section']) {
+  fail([
+    'This key does not include whole-page extraction (it is part of the paid plans and credit packs).',
+    `The same page can be captured one section at a time instead, at ${CODE_CREDITS} credits per section`,
+    '(a page has 6 to 12 sections on average, and a free key has 300 credits a month).',
+    '',
+    'To go ahead, run the same command with --by-section, and optionally --max-credits <n>',
+    '(default 200) to cap what it may spend. Nothing was charged for this attempt.'
+  ].join('\n'), 4)
+}
+if (!page) { mode = 'sections'; page = await sectionBySection() }
+if (!page.ok) {
+  const hints = {
+    invalid_api_key: `The key was refused. Check MIROMIRO_API_KEY, or create a key at ${KEYS_PAGE}`,
+    quota_exceeded: 'The key is out of credits for this call. Nothing was charged.',
+    target_blocked: 'This site refuses automated browsers, so it cannot be captured.',
+    unprocessable_content: 'The address does not show a page with content (a file, a data feed, or an empty app shell).'
+  }
+  fail(`Capture failed (${page.status} ${page.code || ''}): ${page.message}${hints[page.code] ? '\n' + hints[page.code] : ''}`, 5)
+}
+const result = page.body
+if (!result.sections?.length) fail('The page came back with no sections. Nothing to build from.', 5)
+
+// A whole-page call stops at 14 sections. The rest (often the footer) come one
+// by one, while the credit cap allows.
+if (mode === 'page' && result.skipped?.length) {
+  const left = []
+  for (const s of result.skipped) {
+    if (spent + CODE_CREDITS > maxCredits) { left.push(s); continue }
+    const r = await api('/code', { ...base, selector: s.selector })
+    if (r.ok) result.sections.push({ ...r.body, order: result.sections.length + 1, label: s.label })
+    else { left.push(s); notes.push(`section "${String(s.label).slice(0, 40)}" not captured: ${r.message}`) }
+  }
+  result.skipped = left.length ? left : undefined
+}
+
+// ── 2. Design file, fonts, images + a full-height picture of the live page ──
+const extras = await Promise.all([
+  skip.has('design') ? null : api('/design-md', { url: pageUrl.href, theme }, { timeout: 90000 }),
+  skip.has('fonts') ? null : api('/fonts', { url: pageUrl.href }, { timeout: 60000 }),
+  skip.has('shot') ? null : api('/images', { url: pageUrl.href, render: 'true', screenshot: 'full' }, { timeout: 90000 })
+])
+const [design, fonts, images] = extras
+for (const [name, r] of [['DESIGN.md', design], ['fonts', fonts], ['images and screenshot', images]]) {
+  if (r && !r.ok) notes.push(`${name} not captured: ${r.message}`)
+}
+
+// ── 3. Write everything ──────────────────────────────────────────────────────
+await mkdir(join(out, 'sections'), { recursive: true })
+await mkdir(join(out, 'design'), { recursive: true })
+await mkdir(join(out, 'shots'), { recursive: true })
+await mkdir(join(out, 'assets', 'files'), { recursive: true })
+
+function sectionSlug (s) {
+  const sel = String(s.selector || '')
+  const id = /^#([\w-]+)$/.exec(sel)
+  const tag = /^(header|footer|nav)\b/.exec(sel)
+  return (id && slugify(id[1], 24)) || (tag && tag[1]) || slugify(String(s.label || '').split(/\s+/).slice(0, 5).join(' '), 32) || 'section'
+}
+
+// Remote files the code points at: src / poster / srcset attributes and CSS url().
+function assetUrls (text) {
+  const found = new Set()
+  const add = raw => {
+    const u = raw.replace(/&amp;/g, '&').trim()
+    if (/^https?:\/\//i.test(u)) found.add(u)
+  }
+  for (const m of text.matchAll(/\b(?:src|poster|data-src)\s*=\s*\{?["']([^"']+)["']/g)) add(m[1])
+  for (const m of text.matchAll(/\bsrc[sS]et\s*=\s*\{?["']([^"']+)["']/g)) for (const part of m[1].split(/,\s+/)) add(part.trim().split(/\s+/)[0])
+  for (const m of text.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/g)) add(m[1])
+  return found
+}
+
+const wanted = new Set()
+for (const s of result.sections) for (const u of assetUrls(`${s.code || ''}\n${s.css || ''}`)) wanted.add(u)
+
+const assetMap = {}
+
+// The whole page as MiroMiro assembled it: one file that opens by itself.
+// It also holds the page's @font-face rules with the font files inside them,
+// whichever format was asked for: those become real files plus design/fonts.css.
+let reference = null
+let fontsCss = ''
+if (result.pagePreviewUrl) {
+  try {
+    const res = await fetch(`${result.pagePreviewUrl}?download=1`, { signal: AbortSignal.timeout(60000) })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const html = await res.text()
+    await writeFile(join(out, 'reference.html'), html)
+    reference = 'reference.html'
+    if (!skip.has('assets')) {
+      const seen = new Set()
+      let n = 0
+      for (const m of html.matchAll(/@font-face\s*\{[^}]*\}/g)) {
+        let rule = m[0]
+        if (seen.has(rule)) continue
+        seen.add(rule)
+        const family = slugify((/font-family:\s*["']?([^;"']+)/.exec(rule) || [])[1] || 'font', 28) || 'font'
+        const weight = slugify((/font-weight:\s*([^;]+)/.exec(rule) || [])[1] || '', 9)
+        const italic = /font-style:\s*italic/.test(rule) ? '-italic' : ''
+        for (const d of [...rule.matchAll(/url\(\s*["']?data:([^;,]+);base64,([A-Za-z0-9+/=]+)["']?\s*\)/g)]) {
+          const ext = (d[1].split('/')[1] || 'woff2').replace(/[^a-z0-9]/gi, '').replace(/^font/, '') || 'woff2'
+          const name = `${family}${weight ? '-' + weight : ''}${italic}-${++n}.${ext}`
+          await writeFile(join(out, 'assets', 'files', name), Buffer.from(d[2], 'base64'))
+          assetMap[`mm-font:${name}`] = name
+          rule = rule.replace(d[0], `url("mm-font:${name}")`)
+        }
+        for (const u of assetUrls(rule)) wanted.add(u)
+        fontsCss += rule.replace(/\s+/g, ' ') + '\n'
+      }
+    }
+  } catch (e) { notes.push(`reference.html not saved: ${String(e?.message || e)}`) }
+}
+const assetFailed = []
+if (!skip.has('assets') && wanted.size) {
+  const queue = [...wanted]
+  const taken = new Set()
+  const types = /^(image|font|video|audio)\/|^application\/(font|vnd\.ms-fontobject|x-font|octet-stream)/i
+  const one = async () => {
+    for (;;) {
+      const url = queue.shift()
+      if (!url) return
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(30000), headers: { 'User-Agent': 'Mozilla/5.0 (compatible; rebuild-website-skill/0.1)' } })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const type = res.headers.get('content-type') || ''
+        if (!types.test(type)) throw new Error(`not a media file (${type || 'no type'})`)
+        if (Number(res.headers.get('content-length') || 0) > 40 * 1024 * 1024) throw new Error('over 40 MB')
+        const bytes = Buffer.from(await res.arrayBuffer())
+        const path = new URL(url).pathname
+        const raw = decodeURIComponent(path.split('/').pop() || 'file')
+        const dot = raw.lastIndexOf('.')
+        const ext = (dot > 0 ? raw.slice(dot + 1) : (type.split('/')[1] || 'bin').split(/[;+]/)[0]).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5) || 'bin'
+        const stem = slugify(dot > 0 ? raw.slice(0, dot) : raw, 40) || 'file'
+        let name = `${stem}.${ext}`
+        if (taken.has(name)) name = `${stem}-${createHash('sha1').update(url).digest('hex').slice(0, 6)}.${ext}`
+        taken.add(name)
+        await writeFile(join(out, 'assets', 'files', name), bytes)
+        assetMap[url] = name
+      } catch (e) {
+        assetFailed.push({ url, error: String(e?.message || e) })
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: 6 }, one))
+}
+await writeFile(join(out, 'assets', 'assets.json'), JSON.stringify(assetMap, null, 2))
+
+const assetBase = typeof flags['asset-base'] === 'string' ? publicBase(flags['asset-base']) : null
+const localize = text => (assetBase && text ? rewriteAssets(text, assetMap, assetBase).text : text)
+
+const manifestSections = []
+const used = new Set()
+for (const [i, s] of result.sections.entries()) {
+  const n = String(i + 1).padStart(2, '0')
+  let slug = sectionSlug(s)
+  if (used.has(slug)) slug = `${slug}-${i + 1}`
+  used.add(slug)
+  const files = { code: `sections/${n}-${slug}.${EXT[framework]}` }
+  await writeFile(join(out, files.code), localize(s.code || ''))
+  if (s.css) {
+    files.css = `sections/${n}-${slug}.css`
+    await writeFile(join(out, files.css), localize(s.css))
+  }
+  manifestSections.push({
+    order: i + 1,
+    label: String(s.label || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+    slug,
+    selector: s.selector,
+    files,
+    bytes: { code: (s.code || '').length, css: (s.css || '').length },
+    previewUrl: s.previewUrl,
+    downloadUrl: s.downloadUrl
+  })
+}
+
+const designFiles = {}
+if (fontsCss) {
+  await writeFile(join(out, 'design', 'fonts.css'), localize(fontsCss))
+  designFiles.fontsCss = 'design/fonts.css'
+}
+if (design?.ok && design.body.designMd) { await writeFile(join(out, 'design', 'DESIGN.md'), design.body.designMd); designFiles.designMd = 'design/DESIGN.md' }
+if (fonts?.ok) { await writeFile(join(out, 'design', 'fonts.json'), JSON.stringify({ families: fonts.body.families, fonts: fonts.body.fonts, googleFontsLinks: fonts.body.googleFontsLinks }, null, 2)); designFiles.fonts = 'design/fonts.json' }
+let apiShot = null
+if (images?.ok) {
+  await writeFile(join(out, 'design', 'images.json'), JSON.stringify(images.body.images || [], null, 2))
+  designFiles.images = 'design/images.json'
+  if (images.body.screenshot) {
+    try {
+      const res = await fetch(images.body.screenshot, { signal: AbortSignal.timeout(60000) })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const ext = ((res.headers.get('content-type') || 'image/webp').split('/')[1] || 'webp').split(';')[0]
+      apiShot = `shots/live-api.${ext}`
+      await writeFile(join(out, apiShot), Buffer.from(await res.arrayBuffer()))
+    } catch (e) { notes.push(`screenshot not saved: ${String(e?.message || e)}`) }
+  }
+}
+
+if (result.skipped?.length) notes.push(`${result.skipped.length} sections were left out (credit cap of ${maxCredits} reached): see page.json "skipped", or run again with a higher --max-credits.`)
+if (result.failed?.length) notes.push(`${result.failed.length} sections could not be extracted: see page.json "failed".`)
+if (existsSync('.git') && !(existsSync('.gitignore') && readFileSync('.gitignore', 'utf8').includes('.miromiro'))) notes.push('this folder is a git repository: add .miromiro/ to .gitignore, it is working material.')
+if (assetFailed.length) notes.push(`${assetFailed.length} asset files could not be fetched: see page.json "assets.failed".`)
+
+const manifest = {
+  url: result.url || pageUrl.href,
+  capturedAt: new Date().toISOString(),
+  framework,
+  theme: theme || 'light',
+  mode,
+  pagePreviewUrl: result.pagePreviewUrl || null,
+  reference,
+  sections: manifestSections,
+  skipped: result.skipped,
+  failed: result.failed,
+  design: designFiles,
+  shots: { api: apiShot },
+  assets: { map: 'assets/assets.json', dir: 'assets/files', count: Object.keys(assetMap).length, base: assetBase, failed: assetFailed.length ? assetFailed : undefined },
+  credits: { spent, remaining },
+  notes
+}
+await writeFile(join(out, 'page.json'), JSON.stringify(manifest, null, 2))
+
+// ── 4. What the agent reads ──────────────────────────────────────────────────
+const rel = p => relative(process.cwd(), join(out, p)).replace(/\\/g, '/') || '.'
+const kb = n => (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB'
+const nameWidth = Math.max(...manifestSections.map(s => s.files.code.split('/')[1].length))
+const lines = [
+  `Captured ${manifest.url}`,
+  `  ${manifestSections.length} sections as ${framework}  ->  ${rel('sections')}/`,
+  ...manifestSections.map(s => `    ${s.files.code.split('/')[1].padEnd(nameWidth)}  ${kb(s.bytes.code + s.bytes.css).padStart(7)}  ${s.label.slice(0, 48)}`),
+  reference ? `  whole page, one file     ->  ${rel('reference.html')}` : null,
+  designFiles.designMd ? `  design file              ->  ${rel('design/DESIGN.md')}` : null,
+  apiShot ? `  live page picture        ->  ${rel(apiShot)}` : null,
+  `  ${manifest.assets.count} asset files           ->  ${rel('assets/files')}/  (map: ${rel('assets/assets.json')})`,
+  manifest.pagePreviewUrl ? `  preview link (30 days)   ->  ${manifest.pagePreviewUrl}` : null,
+  `  credits: ${spent} spent${remaining !== null ? `, ${remaining} left` : ''}   (${Object.entries(spentBy).map(([p, n]) => `${p.slice(1)} ${n}`).join(', ')}; 0 = from today's cache)`,
+  designFiles.fontsCss ? `  font rules               ->  ${rel('design/fonts.css')}` : null,
+  ...notes.map(n => `  note: ${n}`),
+  '',
+  'Text, logos, images and font files belong to the site owner. Use them for sites',
+  'you own or are licensed to use; swap in your own for anything else.'
+].filter(l => l !== null)
+console.log(lines.join('\n'))

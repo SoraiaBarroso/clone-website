@@ -1,0 +1,124 @@
+# Building in a framework project
+
+Read `page.json` first. It lists the sections in page order with their label, the file
+each one is in, and its size. Do not read the section files from top to bottom: a section
+can be 100 KB, and its root tag can sit on one line of 60 KB. Let `place.mjs` put them in
+place, then open only the parts you need to change (search for a class name or a line of
+text).
+
+## First pass: the capture, in place, measured
+
+`place.mjs <cap> --out <folder> --as react|vue` writes, per section:
+
+- `Name.jsx` or `Name.vue`: a component that renders the captured markup as it is
+  (`dangerouslySetInnerHTML` / `v-html`) inside a wrapper with the class
+  `mm-wrap mm-wrap-<order>`;
+- `name.html.js`: the markup as a string, untouched, its root marked `data-mm-section`;
+- `name.css`: the section's stylesheet, untouched. Class names are prefixed per section,
+  so all the stylesheets can load globally without colliding.
+
+and once: `page.css`, which gives each wrapper the container width measured on the live
+page (and, with a `live-390` shot, its side padding on a phone).
+
+Then copy the assets to the public folder and run `localize.mjs` over the components
+folder. The html capture's stylesheets already carry the `@font-face` rules; `localize`
+points them at the local font files.
+
+Compose the page from the lines `place.mjs` printed, serve it, shoot it, compare. On the
+page this was tested on, that first pass in a React project measured 93% against the live
+page before any hand edit. If yours is far below that, something whole-page is wrong
+(assets not served, a global stylesheet of the project overriding the sections): fix that
+before touching any section.
+
+**Other frameworks.** The section files are plain HTML and CSS. In Astro, paste the markup
+into a component and import the stylesheet; in Svelte use `{@html}`; in a server-rendered
+template include the file. Put `class="mm-wrap mm-wrap-<order>"` around each and load
+`page.css` (run `place.mjs` once with `--as react` into a scratch folder to get it, or
+write the rules from `shots/live-1440.json`: see "The container" below).
+
+## The container, and the space between sections
+
+A section is returned as its own root element. Two things around it belonged to the page
+and do not come with it:
+
+- **The container.** Some sections bring their own (`max-width` and auto margins inside
+  the root) and some sat in a parent's. `<cap>/shots/live-1440.json` has each section's
+  real left edge and width (`box.x`, `box.w`). A section with `x` near `(1440 - w) / 2`
+  and `w` under 1440 sits centered at that width; `live-390.json` gives its side padding
+  on a phone the same way. `page.css` holds exactly these rules, one per section; a
+  section that already brings its container is unaffected by a wrapper of the same width.
+  A section with `x: 0, w: 1440` is full-bleed.
+- **The space between sections.** Some sections bring their margin, some do not. The
+  compare report lists each gap that differs under "Whole page" ("space between sections
+  03 and 04: 0 px, live has 128 px"). Put the difference as `margin-top` on that
+  section's wrapper. Check it at 390 px too: the gap is often smaller there.
+
+When several sections share one width, one container component used around each of them
+is tidier than a rule per section: that is cleanup, do it after the first measure.
+
+## Cleanup pass: make it the user's code, measuring as you go
+
+The first pass is correct and not yet idiomatic. Now, one section at a time:
+
+1. Turn the injected markup into real JSX or a template. HTML to JSX is mechanical
+   (`class` to `className`, `for` to `htmlFor`, self-closing tags, `style` strings to
+   objects, SVG attributes to camelCase, comments): use the project's tooling or a small
+   script, not your own retyping. Keep the section's stylesheet as it is.
+2. Shoot and compare. The section's score must not drop.
+3. Then, if the user wants it: split repeated cards into components, move colors and
+   type to theme tokens from `design/DESIGN.md`, use the project's `Image` and `Link`
+   components, apply its naming. Compare after each round. The score is your regression
+   test, and a cleanup that lowers it has changed how the page looks.
+
+Things the source framework left in the markup, safe to remove once the section is
+measured: `data-v-…` attributes, state classes of its transitions (`…-enter-active`,
+`…-visible`), empty `style` attributes. Remove them in a separate step and compare: a
+stylesheet rule occasionally still depends on one.
+
+## The Tailwind formats (`jsx`, `vue`, `tailwind`)
+
+`capture.mjs --framework jsx|vue|tailwind` returns utility classes instead of a
+stylesheet: a React component per section (all named `ExtractedComponent`; `place.mjs`
+renames them), a Vue single-file component, or plain markup. Repeated structures may come
+as a data array rendered with `.map()` or `v-for`. A `<style>` block carries rules with no
+utility; a companion `.css` holds `@keyframes`.
+
+Use them only when the project already has Tailwind and the user wants utilities, and
+measure the first pass before believing them:
+
+- On a page that is itself built with Tailwind plus its own CSS classes, the class names
+  come back but the rules behind the non-utility ones may not. In a test on such a page
+  the first pass measured 50% (against 93% from the `html` capture of the same page):
+  hero and card blocks had no background, size or position. The picture shows it at once.
+  When that happens, capture `html` and use it for the page.
+- These captures declare no `@font-face`. Add `<cap>/design/fonts.css` to the project's
+  global styles and run `localize.mjs` over it.
+- The classes assume the Tailwind version the source site used. If a class has no effect
+  in the user's version, replace that one class with its plain CSS value rather than
+  upgrading the user's Tailwind.
+
+## Things that go wrong, and where to look
+
+- **Everything is a little too wide, cards reflow.** The container is missing or `page.css`
+  is not loaded.
+- **Text is the right size but wraps differently, and "Whole page" says a font file is
+  not loaded.** Add the `@font-face` rules (`design/fonts.css`) and check the font paths.
+- **Blocks with no background, size or position.** A Tailwind-format capture without its
+  custom rules (above). Switch to `html`.
+- **A section is much taller and its content is stacked.** A grid or flex parent was lost
+  when a section made of several sibling blocks was returned as a group. Look at the
+  picture, restore the columns on the wrapper.
+- **A small decorative shape covers the section.** An absolutely positioned child lost
+  the positioned parent it was sized against. Give the parent `position: relative` and
+  its size back, or remove the decoration and say so.
+- **The project's own global CSS restyles the sections** (a reset, base heading styles).
+  The section stylesheets set what they need on their own classes; load them after the
+  project's base styles.
+- **Sideways scroll.** One element is wider than the window, often a row that scrolled
+  horizontally on the live page or a decoration placed with a negative offset. Find it
+  with the browser, then clip its parent.
+- **Images do not load.** Check that the files are where the base says, then run
+  `localize.mjs` again. It cannot undo a wrong base: if the first run wrote a bad path,
+  place the sections again with `--force`.
+- **A background image is missing altogether.** Not every image the page shows is in the
+  section's code. `design/images.json` lists every image of the page with its address.

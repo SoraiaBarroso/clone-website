@@ -1,0 +1,116 @@
+#!/usr/bin/env node
+// place.mjs - put the captured sections into a framework project as components.
+//
+//   node place.mjs <capture folder> --out <components folder> [--as react|vue] [--prefix Landing] [--force]
+//
+// An html capture (the default, and the complete one) becomes one component per
+// section that renders the section's markup exactly as returned, next to its
+// stylesheet:
+//     Pricing.jsx        the component (React) or Pricing.vue (Vue)
+//     pricing.html.js    the markup as a string, untouched
+//     pricing.css        the section's stylesheet, untouched
+// Nothing is converted or retyped, so the first measured pass shows the capture
+// itself. Turning a section into hand-shaped JSX or a Vue template is the
+// cleanup pass, done one section at a time with compare.mjs as the check.
+//
+// A jsx or vue capture is copied as it is: the component is renamed after its
+// section and its root gets the marker.
+//
+// Every section root carries data-mm-section="<order>". page.css gives each
+// wrapper (.mm-wrap-<order>) the container width measured on the live page,
+// when the live page has been shot. The script prints the imports and the page
+// composition. Existing files are left alone unless --force is given.
+import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fail, parseArgs } from './lib.mjs'
+
+const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'force'])
+if (flags.help || !rest[0] || !flags.out) fail('Usage: node place.mjs <capture folder> --out <components folder> [--as react|vue] [--prefix Landing] [--force]', flags.help ? 0 : 1)
+const capture = resolve(rest[0])
+const out = resolve(String(flags.out))
+if (!existsSync(join(capture, 'page.json'))) fail(`No page.json in ${capture} - run capture.mjs first.`)
+const page = JSON.parse(await readFile(join(capture, 'page.json'), 'utf8'))
+const prefix = typeof flags.prefix === 'string' ? flags.prefix : ''
+const target = page.framework === 'jsx' ? 'react' : page.framework === 'vue' ? 'vue' : String(flags.as || '').toLowerCase()
+if (!['react', 'vue'].includes(target)) fail(`This capture is ${page.framework}: say which components to write with --as react or --as vue.\n(For Astro, Svelte or plain pages, copy the section files yourself: their markup is valid as it is.)`)
+await mkdir(out, { recursive: true })
+
+const write = async (name, text) => { if (!existsSync(join(out, name)) || flags.force) await writeFile(join(out, name), text) }
+const pascal = (slug) => {
+  const name = String(slug).split(/[^a-zA-Z0-9]+/).filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join('')
+  return prefix + (/^[A-Za-z]/.test(name) ? name : `Section${name}`)
+}
+// The root is the first real element: after the <style> block in a jsx file
+// (a fragment: <> <style/> <root/> </>), inside <template> in a vue file.
+const markRoot = (code, order, from = 0) => code.slice(0, from) + code.slice(from).replace(/<([a-zA-Z][\w.-]*)(?=[\s>/])/, `<$1 data-mm-section="${order}"`)
+
+// Containers, from the live page's measured boxes (same rule as assemble.mjs).
+const boxes = async (name) => {
+  const file = join(capture, 'shots', `${name}.json`)
+  if (!existsSync(file)) return null
+  const j = JSON.parse(await readFile(file, 'utf8'))
+  return { width: j.width, byOrder: new Map((j.sections || []).filter(x => x.found && !x.hidden).map(x => [x.order, x.box])) }
+}
+const wide = await boxes('live-1440')
+const phone = await boxes('live-390')
+const rules = ['.mm-wrap{display:flow-root}']
+let contained = 0
+for (const s of page.sections) {
+  const box = wide?.byOrder.get(s.order)
+  if (!box || wide.width - box.w <= 16 || Math.abs(box.x - (wide.width - box.w) / 2) > 4) continue
+  const small = phone?.byOrder.get(s.order)
+  const pad = small && small.x > 0 && small.x <= 64 && Math.abs(small.x * 2 + small.w - phone.width) <= 4 ? small.x : 0
+  contained++
+  rules.push(`.mm-wrap-${s.order}{max-width:${box.w + pad * 2}px;margin-inline:auto;${pad ? `padding-inline:${pad}px;` : ''}box-sizing:border-box}`)
+}
+await write('page.css', rules.join('\n') + '\n')
+
+const placed = []
+const used = new Set()
+for (const s of page.sections) {
+  let name = pascal(s.slug.split('-').slice(0, 4).join('-'))
+  if (used.has(name)) name += s.order
+  used.add(name)
+  const code = await readFile(join(capture, s.files.code), 'utf8')
+  const stem = s.files.code.split('/').pop().replace(/^\d+-/, '').replace(/\.\w+$/, '')
+  const css = s.files.css ? `${stem}.css` : null
+  if (css && (!existsSync(join(out, css)) || flags.force)) await copyFile(join(capture, s.files.css), join(out, css))
+  const file = `${name}.${target === 'react' ? 'jsx' : 'vue'}`
+
+  if (page.framework === 'jsx') {
+    const styleEnd = code.indexOf('</style>')
+    const from = styleEnd >= 0 ? styleEnd + 8 : Math.max(0, code.indexOf('return'))
+    await write(file, markRoot(code, s.order, from).replace(/export default function \w+\s*\(/, `export default function ${name}(`))
+  } else if (page.framework === 'vue') {
+    await write(file, markRoot(code, s.order, Math.max(0, code.indexOf('<template>') + 10)))
+  } else {
+    // html or tailwind markup: kept as a string, rendered as it is.
+    await write(`${stem}.html.js`, `// Section ${s.order}: ${s.label.replace(/\*\//g, '')}\n// The markup exactly as captured. Replace this file and the component with real ${target === 'react' ? 'JSX' : 'template'} code in the cleanup pass.\nexport default ${JSON.stringify(markRoot(code, s.order))}\n`)
+    if (target === 'react') {
+      await write(file, `import html from './${stem}.html.js'\n${css ? `import './${css}'\n` : ''}\nexport default function ${name}() {\n  return <div className="mm-wrap mm-wrap-${s.order}" dangerouslySetInnerHTML={{ __html: html }} />\n}\n`)
+    } else {
+      await write(file, `<script setup>\nimport html from './${stem}.html.js'\n${css ? `import './${css}'\n` : ''}</script>\n\n<template>\n  <div class="mm-wrap mm-wrap-${s.order}" v-html="html" />\n</template>\n`)
+    }
+  }
+  placed.push({ order: s.order, name, file, css, label: s.label, wrapped: page.framework !== 'jsx' && page.framework !== 'vue' })
+}
+
+const wide2 = Math.max(...placed.map(x => x.file.length))
+const attr = target === 'react' ? 'className' : 'class'
+const lines = [
+  `Placed ${placed.length} sections in ${out}`,
+  ...placed.map(p => `  ${String(p.order).padStart(2, '0')}  ${p.file.padEnd(wide2)}  ${p.label.slice(0, 48)}`),
+  `  page.css: ${wide ? `${contained} sections given the container width measured on the live page` : 'no live-1440 shot yet, so no container widths (shoot the live page, then run this again with --force)'}`,
+  '',
+  'Compose them in page order:',
+  '',
+  "import './page.css'",
+  ...placed.map(p => `import ${p.name} from './${p.file}'`),
+  '',
+  ...placed.map(p => (p.wrapped ? `<${p.name} />` : `<div ${attr}="mm-wrap mm-wrap-${p.order}"><${p.name} /></div>`)),
+  '',
+  'Next: copy the assets to the public folder, run localize.mjs over this folder, add design/fonts.css to the global styles',
+  '(html captures already carry their font rules). The space between sections is not set: compare.mjs reports it.'
+]
+console.log(lines.join('\n'))
