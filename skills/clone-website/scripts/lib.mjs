@@ -1,4 +1,4 @@
-// Shared helpers for the rebuild-website scripts. Node 18+, no dependencies.
+// Shared helpers for the clone-website scripts. Node 18+, no dependencies.
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'

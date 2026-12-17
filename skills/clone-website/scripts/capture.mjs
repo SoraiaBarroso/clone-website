@@ -2,7 +2,7 @@
 // capture.mjs - one page of a live site, written to disk through the MiroMiro API.
 //
 //   node capture.mjs <url> [--framework html|tailwind|jsx|vue] [--out <dir>]
-//                          [--theme dark] [--by-section] [--max-credits 200]
+//                          [--theme dark] [--by-section] [--fresh] [--max-credits 200]
 //                          [--skip design,fonts,shot,assets] [--asset-base /rebuild/]
 //   node capture.mjs <site> --list      the site's pages, grouped by layout (0 credits)
 //
@@ -28,9 +28,9 @@ const KEYS_PAGE = 'https://miromiro.app/api/onboarding'
 const CODE_CREDITS = 10
 const EXT = { html: 'html', tailwind: 'html', jsx: 'jsx', vue: 'vue' }
 
-const { flags, rest } = parseArgs(process.argv.slice(2), ['by-section', 'help', 'list'])
+const { flags, rest } = parseArgs(process.argv.slice(2), ['by-section', 'fresh', 'help', 'list'])
 if (flags.help || !rest[0]) {
-  fail('Usage: node capture.mjs <url> [--framework html|tailwind|jsx|vue] [--out <dir>] [--theme dark]\n       [--by-section] [--max-credits 200] [--skip design,fonts,shot,assets] [--asset-base /rebuild/]', flags.help ? 0 : 1)
+  fail('Usage: node capture.mjs <url> [--framework html|tailwind|jsx|vue] [--out <dir>] [--theme dark]\n       [--by-section] [--fresh] [--max-credits 200] [--skip design,fonts,shot,assets] [--asset-base /rebuild/]', flags.help ? 0 : 1)
 }
 
 let pageUrl
@@ -60,7 +60,7 @@ async function api (path, params, { timeout = 200000, retries = 1 } = {}) {
     let res, body
     try {
       res = await fetch(u, {
-        headers: { Authorization: `Bearer ${KEY}`, 'User-Agent': 'rebuild-website-skill/0.1 (+capture.mjs)' },
+        headers: { Authorization: `Bearer ${KEY}`, 'User-Agent': 'clone-website-skill/0.2 (+capture.mjs)' },
         signal: AbortSignal.timeout(timeout)
       })
       const text = await res.text()
@@ -85,6 +85,11 @@ async function api (path, params, { timeout = 200000, retries = 1 } = {}) {
 }
 
 const base = { url: pageUrl.href, framework, theme }
+// --fresh: read the live page again instead of the copy the API keeps for 24
+// hours (the site was just redeployed). Charged in full, and only the
+// section-by-section route takes it.
+const fresh = flags.fresh ? true : undefined
+if (fresh && !flags['by-section']) fail('--fresh re-reads each section from the live page at full price, so it goes with --by-section (and --max-credits).')
 
 // --list: which pages a site has, before anything is spent on it.
 if (flags.list) {
@@ -117,9 +122,10 @@ async function wholePage () {
 }
 
 async function sectionBySection () {
-  const first = await api('/code', base)
+  const first = await api('/code', { ...base, fresh })
   if (!first.ok) return first
-  const list = [...(first.body.sections || [])].sort((a, b) => (a.order || 0) - (b.order || 0)).slice(0, 14)
+  // Every section the page lists: --max-credits is what bounds this route.
+  const list = [...(first.body.sections || [])].sort((a, b) => (a.order || 0) - (b.order || 0))
   const sections = []
   const skipped = []
   const failed = []
@@ -137,7 +143,7 @@ async function sectionBySection () {
       if (!s) return
       if (planned + CODE_CREDITS > maxCredits) { skipped.push({ selector: s.selector, label: s.label }); continue }
       planned += CODE_CREDITS
-      const r = await api('/code', { ...base, selector: s.selector })
+      const r = await api('/code', { ...base, selector: s.selector, fresh })
       if (!r.ok) {
         planned -= CODE_CREDITS
         failed.push({ selector: s.selector, label: s.label, error: r.message })
@@ -231,6 +237,15 @@ function assetUrls (text) {
   return found
 }
 
+// A stylesheet link that sits inside a section keeps the address the page gave
+// it. One that starts at the site's root ("/_astro/x.css") points nowhere in a
+// build, so it gets the site's address in front.
+const siteRoot = new URL(result.url || pageUrl.href).origin
+for (const s of result.sections) {
+  if (!s.code || !s.code.includes('<link')) continue
+  s.code = s.code.replace(/<link\b[^>]*>/gi, tag => tag.replace(/(\bhref\s*=\s*\{?["'])(\/(?!\/)[^"']*)/i, (m, pre, path) => pre + siteRoot + path))
+}
+
 const wanted = new Set()
 for (const s of result.sections) for (const u of assetUrls(`${s.code || ''}\n${s.css || ''}`)) wanted.add(u)
 
@@ -281,7 +296,7 @@ if (!skip.has('assets') && wanted.size) {
       const url = queue.shift()
       if (!url) return
       try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(30000), headers: { 'User-Agent': 'Mozilla/5.0 (compatible; rebuild-website-skill/0.1)' } })
+        const res = await fetch(url, { signal: AbortSignal.timeout(30000), headers: { 'User-Agent': 'Mozilla/5.0 (compatible; clone-website-skill/0.2)' } })
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const type = res.headers.get('content-type') || ''
         if (!types.test(type)) throw new Error(`not a media file (${type || 'no type'})`)

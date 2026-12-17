@@ -1,5 +1,5 @@
 ---
-name: rebuild-website
+name: clone-website
 description: Rebuild a live web page in the user's own stack from its real code, then measure the result against the live page and fix what differs. Use when the user asks to rebuild, recreate, clone, copy, port or migrate a page or a site ("make this page in Next.js", "move our site off WordPress", "recreate this landing page in my project"), and wants a working page rather than one section or a mood. Needs a MiroMiro API key, Node 18 or newer, and Chrome.
 ---
 
@@ -46,10 +46,10 @@ Settle three things. Read what you can from the project; ask only what you canno
      stack.** Each section is markup plus its own stylesheet, with class names prefixed
      per section so nothing collides. It needs nothing installed.
    - `jsx`, `vue` and `tailwind` return utility classes, and only make sense in a project
-     that already has Tailwind and a user who wants utilities. On pages that mix
-     utilities with their own CSS classes, these formats can come back with the class
-     names but not their rules. Never trust them unmeasured: if the first measured pass
-     shows unstyled blocks, switch to `html` for the page.
+     that already has Tailwind and a user who wants utilities. The classes are the source
+     site's, so sizes and colors follow the *project's* Tailwind theme where the two
+     differ. Never trust them unmeasured: if the first measured pass is well under the
+     `html` capture's, use `html` for the page.
 
 ## 1. Capture
 
@@ -81,7 +81,9 @@ What it costs, so you can tell the user before running it:
   `--by-section`, at 10 credits per section; a free key has 300 a month. **Ask the user
   before you run `--by-section`**, with the number of credits it may spend
   (`--max-credits`, default 200).
-- The same page in the same format again within a day is not charged again.
+- The same page in the same format again within a day is not charged again. When the site
+  has just changed and the user wants a new read, `--by-section --fresh` reads every
+  section again at full price.
 
 If the capture fails, the message says why. A site that refuses automated browsers, a page
 behind a login, or an address that shows no content cannot be captured: tell the user that
@@ -108,7 +110,10 @@ three use the Chrome installed on the machine. The first run may say that
 `playwright-core` is missing and print the one command that adds it.
 
 Do this before building: the build step reads the live measurements. If a shot reports
-sections "still invisible", shoot again with `--wait 2000`. If the live page cannot be
+sections "still invisible", shoot again with `--wait 2000`. A shot of the live page also
+watches each section for a few seconds and names the ones "moved by a script" (a product
+demo that plays, a carousel): their picture is one frame of many (`--no-watch` skips
+this, saving about three seconds per section). Videos are stopped on their first frame. If the live page cannot be
 opened from this machine, use `<cap>/reference.html` as the reference instead (shoot it
 without `--sections`) and tell the user the build is being measured against MiroMiro's
 copy, not the live page.
@@ -159,13 +164,17 @@ node <skill>/scripts/shoot.mjs <build url or index.html> --out <cap>/shots/build
 node <skill>/scripts/compare.mjs --ref <cap>/shots/live-1440 --build <cap>/shots/build-1440
 ```
 
-The report gives every section a match score and its height against live. Under "Whole
+The report gives every section a match score and its height against live. A section the
+live shot saw moving, and that is under the mark, is marked `~ moves`: it is left out of
+the headline figure and listed apart, to be checked by eye. Under "Whole
 page" it lists what no single section shows: sideways scroll, failed requests, a font the
 live page loads from a file and the build does not, and the space between two sections
 when it differs. For each section under the pass mark (90) it says what is different (a
 width, missing text, images that do not load, a heading in another size or color) and
 writes a picture, `<cap>/compare/NN-name.png`: live, build, and the differing pixels in
-magenta.
+magenta. Under "Over the mark, but look at" it lists sections that pass and still have
+text nobody can see (in the build, fully transparent): fix those too, the score does not
+show them.
 
 Work like this:
 
@@ -186,8 +195,8 @@ phone is usually a container or a fixed width you added.
 
 Not every difference is yours to fix. [references/reading-the-report.md](references/reading-the-report.md)
 explains the score and lists what makes two correct pages differ: a carousel or animated
-demo caught on another frame, a video, a countdown or a date, a cookie banner on the live
-page, a canvas. When a section is low for one of those reasons, say which, and do not bend
+demo caught on another frame, a countdown or a date, a cookie banner on the live page, a
+canvas. When a section is low for one of those reasons, say which, and do not bend
 the build to match one frame of an animation.
 
 ## 5. Behavior

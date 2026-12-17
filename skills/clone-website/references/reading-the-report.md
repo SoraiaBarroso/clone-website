@@ -36,6 +36,13 @@ Under each failing section, from the facts both shots recorded:
 - *width ... a page container is missing or different*: the section's left edge or width
   is not the live one.
 - *text lines not in the build*: quoted. Content was dropped or changed.
+- *cannot be seen: N text lines are in the build but fully transparent*: quoted. The text
+  is in the markup and takes its space, but it or an element around it has opacity 0, and
+  on the live page it does not. The capture caught a state mid-animation: a word that
+  rotates, a block waiting for its entrance. Give it its visible state (`opacity: 1;
+  transform: none`), or wire the script that shows it. This line is also printed for
+  sections **over** the mark, under "Over the mark, but look at": one headline can be 2%
+  of a section's pixels, so the score barely moves while a reader sees it at once.
 - *images do not load*, *N images, the live section has M*.
 - *font not used in the build*: the family name the browser resolved differs.
 - *heading fontSize / fontWeight / color*: the first heading of the section.
@@ -78,10 +85,16 @@ reason in your report and move on:
 
 - **Motion caught on another frame.** Carousels, rotating testimonials, typed text,
   animated product demos, marquees. The live shot and the build shot stop them at
-  different moments, or the build has the first frame because the script that drives it
-  did not come along.
-- **Video and canvas.** A video shows whatever frame loaded; a canvas or WebGL scene is
-  not in the capture at all.
+  different moments, or the build has the frame the capture caught because the script
+  that drives it did not come along. The live shot watches for this: a section where
+  many elements changed place, size or text while it was in view is flagged, and when it
+  is also under the mark the report marks it `~ moves`, leaves it out of the headline
+  figure and lists it under "Moves on the live page". Its facts (height, text, images,
+  fonts) are still checked. A demo that changes more slowly than the watch (a step every
+  few seconds) is not flagged: the picture tells you.
+- **Video and canvas.** Videos are stopped on their first frame on both sides, so a video
+  that loads compares like an image. A canvas or WebGL scene is not in the capture at
+  all.
 - **Content that changes.** Countdown timers, dates, "3 seats left", prices by region,
   A/B tests, personalized greetings.
 - **Things only the live page has.** Cookie banners, chat widgets, promo bars, consent

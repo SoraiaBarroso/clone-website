@@ -2,7 +2,7 @@
 // shoot.mjs - a full-height picture of a page plus where each section sits.
 //
 //   node shoot.mjs <url | file.html> --out <path without extension>
-//                  [--width 1440] [--sections <page.json>] [--wait <ms>]
+//                  [--width 1440] [--sections <page.json>] [--wait <ms>] [--no-watch]
 //
 // Writes <out>.png and <out>.json. The same script shoots the live page, the
 // MiroMiro reference and your build, so all three are measured the same way:
@@ -18,7 +18,7 @@ import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { fail, launchBrowser, parseArgs } from './lib.mjs'
 
-const { flags, rest } = parseArgs(process.argv.slice(2), ['help'])
+const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'no-watch'])
 if (flags.help || !rest[0] || !flags.out) fail('Usage: node shoot.mjs <url | file.html> --out <path without extension> [--width 1440] [--sections <page.json>] [--wait <ms>]', flags.help ? 0 : 1)
 
 const target = /^https?:\/\//i.test(rest[0]) ? rest[0] : existsSync(rest[0]) ? pathToFileURL(resolve(rest[0])).href : fail(`Not a web address or an existing file: ${rest[0]}`)
@@ -74,6 +74,8 @@ try {
     for (const a of document.getAnimations()) {
       try { a.finish() } catch { try { a.currentTime = 0; a.pause() } catch {} }
     }
+    // A playing video shows a different frame in every picture: stop each on its first.
+    for (const v of document.querySelectorAll('video')) { try { v.pause(); v.currentTime = 0 } catch {} }
   })
   if (Number(flags.wait) > 0) await page.waitForTimeout(Math.min(15000, Number(flags.wait)))
   await page.waitForTimeout(250)
@@ -91,10 +93,11 @@ try {
     for (const a of document.getAnimations()) {
       try { a.finish() } catch { try { a.currentTime = 0; a.pause() } catch {} }
     }
+    for (const v of document.querySelectorAll('video')) { try { v.pause(); v.currentTime = 0 } catch {} }
   })
-  await page.waitForTimeout(150)
+  await page.waitForTimeout(350)
 
-  const measured = await page.evaluate((wanted) => {
+  const measure = () => page.evaluate((wanted) => {
     const clean = t => String(t || '').replace(/\s+/g, ' ').trim()
     // Any CSS color (oklch, named, hex) as plain rgb, so two pages can be compared.
     const dot = document.createElement('canvas'); dot.width = dot.height = 1
@@ -162,6 +165,33 @@ try {
           if (lines.length < 250) lines.push(line.slice(0, 200))
         }
       }
+      // Text that is there but cannot be seen: its element, or one around it,
+      // is fully transparent. On a build that is usually a state the capture
+      // caught mid-animation (a word that rotates, a block waiting to fade in).
+      const unseen = []
+      const faded = new Map()
+      const isFaded = (el) => {
+        if (!el || el === document.documentElement) return false
+        if (faded.has(el)) return faded.get(el)
+        const cs = getComputedStyle(el)
+        const v = Number(cs.opacity) < 0.05 || isFaded(el.parentElement)
+        faded.set(el, v)
+        return v
+      }
+      for (const el of g.els) {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+        for (let node = walker.nextNode(); node && unseen.length < 30; node = walker.nextNode()) {
+          const line = clean(node.textContent)
+          const host = node.parentElement
+          if (line.length < 2 || !host || /^(script|style|noscript|template)$/i.test(host.tagName)) continue
+          const cs = getComputedStyle(host)
+          if (cs.display === 'none' || cs.visibility === 'hidden') continue
+          const r = host.getBoundingClientRect()
+          // 1 px boxes are text kept for screen readers, hidden on purpose
+          if (r.width < 3 || r.height < 3) continue
+          if (isFaded(host) && !unseen.includes(line.slice(0, 200))) unseen.push(line.slice(0, 200))
+        }
+      }
       const imgs = g.els.flatMap(el => [...(el.matches('img') ? [el] : []), ...el.querySelectorAll('img')])
       const broken = imgs.filter(i => i.complete && !i.naturalWidth && i.getAttribute('src')).map(i => i.currentSrc || i.src).slice(0, 6)
       const families = new Set()
@@ -189,6 +219,7 @@ try {
         found: true,
         box: { x: Math.round(left), y: Math.round(top), w: Math.round(right - left), h: Math.round(bottom - top) },
         text: lines,
+        unseen: unseen.length ? unseen : undefined,
         images: { count: imgs.length, broken },
         videos: g.els.reduce((n, el) => n + el.querySelectorAll('video').length, 0),
         fonts: [...families].filter(Boolean),
@@ -209,6 +240,81 @@ try {
       loadedFonts: [...new Set([...document.fonts].filter(f => f.status === 'loaded').map(f => f.family.replace(/["']/g, '').trim().toLowerCase()))]
     }
   }, wanted)
+
+  // Which sections does a script keep moving (a product demo that plays, a
+  // carousel)? Their picture is one frame of many, so compare.mjs does not
+  // judge them by their pixels. The answer needs a second look at the page
+  // with motion allowed (this shot asks sites for reduced motion, and many
+  // then show a demo's last frame): each section is brought into view and
+  // read three times. Scroll-in effects end between the readings; what still
+  // changes in both gaps is a script at work. Only for the live page
+  // (--sections), and --no-watch skips it.
+  const moving = new Set()
+  if (wanted && !flags['no-watch']) {
+    const watchContext = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1 })
+    try {
+      const watch = await watchContext.newPage()
+      await watch.goto(target, { waitUntil: 'load', timeout: 45000 })
+      await watch.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {})
+      await watch.evaluate(async () => {
+        const pause = ms => new Promise(r => setTimeout(r, ms))
+        const step = Math.max(300, innerHeight * 0.8)
+        for (let y = 0, i = 0; y < document.documentElement.scrollHeight && i < 50; y += step, i++) { scrollTo(0, y); await pause(200) }
+      })
+      const read = selector => watch.evaluate((selector) => {
+        let els = []
+        const range = /^mm-range\((.+)\|(\d+)\|(\d+)\)$/.exec(selector || '')
+        try {
+          if (range) {
+            const parent = document.querySelector(range[1])
+            if (parent) els = [...parent.children].slice(Number(range[2]) - 1, Number(range[3]))
+          } else {
+            const el = document.querySelector(selector)
+            if (el) els = [el]
+          }
+        } catch {}
+        if (!els.length) return null
+        const top = Math.min(...els.map(el => el.getBoundingClientRect().top)) + scrollY
+        const sig = []
+        for (const root of els) {
+          for (const el of [root, ...root.querySelectorAll('*')]) {
+            if (sig.length >= 600) break
+            const r = el.getBoundingClientRect()
+            const cs = getComputedStyle(el)
+            const own = [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.nodeValue).join('').trim()
+            const part = `${Math.round(r.x)},${Math.round(r.y + scrollY - top)},${Math.round(r.width)},${Math.round(r.height)},${Math.round(Number(cs.opacity) * 10)},${cs.visibility},${cs.display},${own}`
+            let h = 0
+            for (let i = 0; i < part.length; i++) h = (h * 31 + part.charCodeAt(i)) | 0
+            sig.push(h)
+          }
+        }
+        return { top, sig }
+      }, selector).catch(() => null)
+      const changed = (x, y) => (!x || !y ? 0 : x.sig.length !== y.sig.length ? y.sig.length : y.sig.filter((v, i) => v !== x.sig[i]).length)
+      for (const w of wanted.slice(0, 30)) {
+        const at = await read(w.selector)
+        if (!at) continue
+        await watch.evaluate(y => scrollTo(0, Math.max(0, y - 80)), at.top)
+        await watch.waitForTimeout(700)
+        const one = await read(w.selector)
+        await watch.waitForTimeout(1300)
+        const two = await read(w.selector)
+        await watch.waitForTimeout(1300)
+        const three = await read(w.selector)
+        const floor = Math.max(4, (three?.sig.length || 0) * 0.04)
+        if (changed(one, two) >= floor && changed(two, three) >= floor) moving.add(w.order)
+      }
+    } catch { /* the watch is extra: without it nothing is set aside */ } finally {
+      await watchContext.close().catch(() => {})
+    }
+  }
+  await page.evaluate(() => {
+    scrollTo(0, 0)
+    for (const v of document.querySelectorAll('video')) { try { v.pause(); v.currentTime = 0 } catch {} }
+  })
+  await page.waitForTimeout(400)
+  const measured = await measure()
+  for (const s of measured.sections) if (moving.has(s.order)) s.moves = true
 
   await mkdir(dirname(outBase), { recursive: true })
   const height = Math.min(measured.height, MAX_HEIGHT)
@@ -245,6 +351,7 @@ try {
     consoleErrors.length ? `  ${consoleErrors.length} script errors, first: ${consoleErrors[0]}` : null,
     measured.height > MAX_HEIGHT ? `  the page is ${measured.height} px tall; the picture stops at ${MAX_HEIGHT}` : null,
     moved ? `  the page changed height by ${moved} px while it was being captured, so section positions may be off: shoot it again` : null,
+    measured.sections.some(s => s.moves) ? `  moved by a script while it was watched (a demo that plays, a carousel): sections ${measured.sections.filter(s => s.moves).map(s => s.order).join(', ')} - the picture is one frame of many` : null,
     measured.sections.some(s => s.hidden) ? `  still invisible after scrolling (a fade-in that never ran): sections ${measured.sections.filter(s => s.hidden).map(s => s.order).join(', ')} - shoot again with --wait 2000` : null,
     measured.how === 'none' ? '  no sections located: mark each section root in the build with data-mm-section="<order>"' : null
   ].filter(Boolean)

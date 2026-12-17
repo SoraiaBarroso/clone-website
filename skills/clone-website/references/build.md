@@ -86,11 +86,13 @@ utility; a companion `.css` holds `@keyframes`.
 Use them only when the project already has Tailwind and the user wants utilities, and
 measure the first pass before believing them:
 
-- On a page that is itself built with Tailwind plus its own CSS classes, the class names
-  come back but the rules behind the non-utility ones may not. In a test on such a page
-  the first pass measured 50% (against 93% from the `html` capture of the same page):
-  hero and card blocks had no background, size or position. The picture shows it at once.
-  When that happens, capture `html` and use it for the page.
+- On a page that is itself built with Tailwind, the site's own classes come back, with
+  the rules of its non-utility classes in the `<style>` block. In a test on such a page
+  (15 sections, placed untouched in a React + Tailwind 4 project) the first pass measured
+  92%, against 93% from the `html` capture: the difference is the project's Tailwind
+  theme, which gives a few utilities another size than the source site's.
+  If blocks come out with no background, size or position, a rule is missing: capture
+  `html` and use it for that page.
 - These captures declare no `@font-face`. Add `<cap>/design/fonts.css` to the project's
   global styles and run `localize.mjs` over it.
 - The classes assume the Tailwind version the source site used. If a class has no effect
@@ -103,8 +105,12 @@ measure the first pass before believing them:
   is not loaded.
 - **Text is the right size but wraps differently, and "Whole page" says a font file is
   not loaded.** Add the `@font-face` rules (`design/fonts.css`) and check the font paths.
-- **Blocks with no background, size or position.** A Tailwind-format capture without its
-  custom rules (above). Switch to `html`.
+- **Blocks with no background, size or position.** A Tailwind-format capture without one
+  of its custom rules (above). Switch to `html`.
+- **A section is much shorter than live and whole lines of its text are missing.** It was
+  over the API's 400 elements per section and came back cut. Capture the missing part by
+  itself: `/v1/code` with the selector of the block that holds the missing text (the
+  live page's own id or class for it), and place it after the section.
 - **A section is much taller and its content is stacked.** A grid or flex parent was lost
   when a section made of several sibling blocks was returned as a group. Look at the
   picture, restore the columns on the wrapper.

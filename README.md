@@ -1,18 +1,32 @@
-# rebuild-website
+# clone-website
 
-An agent skill that rebuilds a live web page in your own stack **from the page's real
-code**, then **measures the result against the live page** and fixes what differs.
+**Clone a website with your AI agent, then measure how close it is.**
 
-Works with Claude Code, Codex, Cursor and other agents that read `SKILL.md` skills and can
-run Node scripts. Built on the [MiroMiro API](https://miromiro.app/api).
+Website cloners guess from a screenshot. This skill builds the page from its real code,
+compares the build with the live page section by section, and fixes what differs.
 
 ```
-you:    Rebuild https://example.com/pricing in this Next.js project.
+npx skills add SoraiaBarroso/clone-website
+```
+
+- Works with Claude Code, Cursor, Codex and other agents that read `SKILL.md` skills
+- Paste a URL: "Clone https://example.com in this Next.js project"
+- The page is captured with the [MiroMiro API](https://miromiro.app/api) in a real browser:
+  every section as React, Vue, Tailwind or HTML, with its breakpoints, hover states,
+  images and fonts
+- The build is measured against the live page at desktop and phone width, and the agent
+  fixes the sections under the mark
+- 90% to 100% match on the first pass on the five pages below, before the agent fixes
+  anything
+- Free and open source. A free API key runs it
+
+```
+you:    Clone https://example.com/pricing in this Next.js project.
 
 agent:  captures the page         15 sections as React components, the design file,
                                    42 images and fonts, a picture of the live page
         builds it in your project  one component per section, assets served locally
-        measures it                93% match at 1440 px, 13 of 15 sections over 90
+        measures it                97% match at 1440 px, 14 of 15 sections over 90
         fixes the low ones         worst section first, measuring after each change
         reports                    the numbers, what is left, what it cost
 ```
@@ -33,40 +47,51 @@ This skill removes the guessing:
 2. **A measurement out.** A script shoots the live page and your build with the same
    Chrome at the same width, cuts both into sections, and scores each pair. For every
    section under the mark it says what is off (a missing container, a font that did not
-   load, 40 px of extra height, a line of text that is gone) and writes a side-by-side
-   picture with the differing pixels marked. The agent fixes the worst section and
-   measures again.
+   load, 40 px of extra height, a line of text that is gone or transparent) and writes a
+   side-by-side picture with the differing pixels marked. The agent fixes the worst
+   section and measures again.
 3. **Behavior checked too.** A second script hovers the buttons, clicks the accordions
    and tabs, and scrolls both pages, then lists what the live page does that the build
    does not: "5 elements fade in on scroll, 0 in the build", "clicking the accordion does
    nothing". The agent wires what the page needs and runs it again.
 
-### One measured run
+### Measured, not promised
 
-The homepage of miromiro.app, 15 sections, captured as HTML and assembled by the skill's
-own script with no hand edits, measured on 2026-12-17 at 1440 px wide:
+Five public pages on 2026-12-17. Each one captured as HTML through the API, assembled by
+the skill's own script with no hand edits, and compared with the live page. This is the
+first pass: where the agent starts, before it fixes anything.
 
-| | |
-|---|---|
-| Overall match against the live page | 93% |
-| Sections at 90% or above | 13 of 15 |
-| The two below | a pricing table 21 px too tall (74%), one heading block (86%) |
-| The same build at 390 px wide | 85%, 9 of 15 sections at 90% or above |
-| The same capture placed in a React + Tailwind project, no hand edits | 93%, 13 of 15 |
-| Behavior checks matching the live page before any wiring | 44 of 60 |
-| Time for capture, two shots and the compare | about 3 minutes |
+| Page | Sections | Desktop, 1440 px | Phone, 390 px | Behavior checks |
+|---|---|---|---|---|
+| vuejs.org | 5 | 100%, 5 of 5 at 90+ | 100%, 5 of 5 | 11 of 12 |
+| astro.build | 11 | 98%, 9 of 11 | 96%, 9 of 11 | 33 of 38 |
+| miromiro.app | 15 | 97%, 14 of 15 | 94%, 14 of 15 | 44 of 60 |
+| getbootstrap.com | 3 | 95%, 2 of 3 | 91%, 2 of 3 | 16 of 19 |
+| pocketui.app | 12 | 90%, 8 of 10 | 85%, 7 of 11 | 51 of 56 |
 
-That is the starting point the agent gets before it changes anything. It is one page, not
-a benchmark: pages with canvas scenes, heavy scripted motion or unusual layouts start
-lower, and the report shows exactly where.
+- The match is 60% where things sit and 40% how the pixels look, per section, weighted by
+  section height. The pass mark is 90.
+- Behavior checks are hovers, clicks, scroll effects and looping animations that agree
+  with the live page before the agent wires any script.
+- On pocketui.app two sections play a product demo (one at phone width). A section that a
+  script keeps moving is set aside and compared by eye, so its figures are over the
+  sections that hold still. Its weak section is a pricing table over the API's size limit
+  for one section.
+- The same miromiro.app page captured as React and placed untouched in a React +
+  Tailwind 4 project measured 92% (11 of 15) at 1440 px.
+- One run takes 2 to 7 minutes: capture, pictures at two widths, both comparisons and the
+  behavior check.
+
+Five pages are not a benchmark. Pages with canvas scenes, heavy scripted motion or unusual
+layouts start lower, and the report shows exactly where.
 
 ## Install
 
 ```
-npx skills add SoraiaBarroso/rebuild-website-skill
+npx skills add SoraiaBarroso/clone-website
 ```
 
-or copy the `skills/rebuild-website` folder into your agent's skills folder
+or copy the `skills/clone-website` folder into your agent's skills folder
 (`.claude/skills/` for Claude Code).
 
 You need:
@@ -80,7 +105,7 @@ You need:
 
 Ask your agent, in a project or an empty folder:
 
-- "Rebuild https://our-old-site.com in this Next.js project."
+- "Clone https://example.com in this Next.js project."
 - "We are moving off WordPress. Recreate the homepage and the pricing page here."
 - "Recreate this landing page as plain HTML so I can study how it is built."
 - "List the pages of our-old-site.com and tell me what a full migration would cost."
@@ -107,7 +132,7 @@ machine and cost nothing.
 ## What is in the folder
 
 ```
-skills/rebuild-website/
+skills/clone-website/
   SKILL.md                      the steps the agent follows
   references/build.md           building in a framework project
   references/reading-the-report.md   the score, and differences that are not defects

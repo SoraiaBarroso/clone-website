@@ -240,6 +240,9 @@ function colorsDiffer (a, b) {
   if (!pa || !pb) return false
   return Math.max(Math.abs(pa[1] - pb[1]), Math.abs(pa[2] - pb[2]), Math.abs(pa[3] - pb[3])) > 10
 }
+// The start of an issue that is worth a look even in a section over the mark:
+// the score barely moves when one line of text is missing from view.
+const UNSEEN = 'cannot be seen:'
 function facts (r, b) {
   const issues = []
   if (!r || !b) return issues
@@ -247,6 +250,9 @@ function facts (r, b) {
   const blob = norm((b.text || []).join(' '))
   const missing = (r.text || []).filter(l => !have.has(norm(l)) && !blob.includes(norm(l)))
   if (missing.length) issues.push(`${missing.length} of ${r.text.length} text lines are not in the build: ${missing.slice(0, 4).map(l => JSON.stringify(l.slice(0, 60))).join(', ')}${missing.length > 4 ? ', ...' : ''}`)
+  const liveUnseen = new Set((r.unseen || []).map(norm))
+  const unseen = (b.unseen || []).filter(l => !liveUnseen.has(norm(l)))
+  if (unseen.length) issues.push(`${UNSEEN} ${unseen.length} text line${unseen.length > 1 ? 's are' : ' is'} in the build but fully transparent: ${unseen.slice(0, 4).map(l => JSON.stringify(l.slice(0, 60))).join(', ')}${unseen.length > 4 ? ', ...' : ''} (a state caught mid-animation: make it visible, or wire the script that shows it)`)
   if (b.images?.broken?.length) issues.push(`${b.images.broken.length} images do not load: ${b.images.broken.slice(0, 3).join(', ')}`)
   if ((r.images?.count || 0) !== (b.images?.count || 0)) issues.push(`${b.images?.count || 0} images, the live section has ${r.images?.count || 0}`)
   if ((r.videos || 0) > (b.videos || 0)) issues.push(`${r.videos - (b.videos || 0)} video(s) missing`)
@@ -293,10 +299,16 @@ for (const s of results.sections) {
     zoomed = `${stem}.zoom.png`
   }
   if (!s.missing && s.match < passMark && !issues.filter(i => !i.startsWith('most different')).length) issues.push(`the measured facts agree (size, text, images, fonts, heading), so the cause is visual: open the picture, or run again with --zoom ${s.order} for that part at full size`)
-  sections.push({ order: s.order, label: s.label, match: s.match, layout: s.layout, pixels: s.pixels, refHeight: s.refHeight, buildHeight: s.buildHeight, pass: s.match >= passMark, issues, picture })
+  // A section a script keeps moving on the live page (shoot.mjs watched it
+  // change) is one frame of many in each picture: below the mark, it is set
+  // aside instead of being called a miss.
+  const moving = !s.missing && s.match < passMark && paired && (refByOrder.get(s.order)?.moves || buildByOrder.get(s.order)?.moves) && Math.abs(s.buildHeight - s.refHeight) <= Math.max(12, s.refHeight * 0.02)
+  if (moving) issues.unshift('a script keeps this section moving on the live page (a demo that plays, a carousel), so the two pictures show different moments: compare it by eye, and by the facts below if any')
+  sections.push({ order: s.order, label: s.label, match: s.match, layout: s.layout, pixels: s.pixels, refHeight: s.refHeight, buildHeight: s.buildHeight, pass: s.match >= passMark, moving: moving || undefined, issues, picture })
 }
 const weight = s => Math.max(1, s.refHeight || 1)
-const overall = Math.round(sections.reduce((n, s) => n + s.match * weight(s), 0) / Math.max(1, sections.reduce((n, s) => n + weight(s), 0)))
+const judged = sections.some(s => !s.moving) ? sections.filter(s => !s.moving) : sections
+const overall = Math.round(judged.reduce((n, s) => n + s.match * weight(s), 0) / Math.max(1, judged.reduce((n, s) => n + weight(s), 0)))
 
 const pageIssues = []
 if (build.meta?.overflowX) pageIssues.push(`the build scrolls sideways: ${build.meta.overflowX} px wider than the window`)
@@ -328,8 +340,9 @@ const report = {
   mode: paired ? 'sections' : 'strips',
   passMark,
   overall,
-  passed: sections.filter(s => s.pass).length,
-  total: sections.length,
+  passed: judged.filter(s => s.pass).length,
+  total: judged.length,
+  moving: sections.filter(s => s.moving).map(s => s.order),
   pageIssues,
   sections
 }
@@ -338,15 +351,16 @@ await writeFile(join(outDir, 'report.json'), JSON.stringify(report, null, 2))
 const worstFirst = [...sections].sort((a, b) => a.match - b.match)
 const lines = [
   `Match ${overall}% at ${results.width} px wide - ${report.passed} of ${report.total} ${paired ? 'sections' : 'strips'} at or above ${passMark}%`,
+  report.moving.length ? `${report.moving.length} more section${report.moving.length > 1 ? 's are' : ' is'} moved by a script on the live page (${report.moving.map(n => String(n).padStart(2, '0')).join(', ')}): two pictures of ${report.moving.length > 1 ? 'them' : 'it'} never agree, so ${report.moving.length > 1 ? 'they are' : 'it is'} left out of the figure above and marked "moves" below` : null,
   paired ? null : '(no section positions on one side, so the page was compared in 800 px strips from the top; one height difference shifts every strip after it)',
   '',
   '  #   match  layout  pixels  height        section',
   ...sections.map(s => s.buildHeight === undefined
     ? `  ${String(s.order).padStart(2, '0')}   --     --      --      missing       ${s.label.slice(0, 44)}`
-    : `  ${String(s.order).padStart(2, '0')}   ${String(s.match).padStart(3)}%   ${String(s.layout).padStart(3)}%    ${String(s.pixels).padStart(3)}%   ${`${s.buildHeight - s.refHeight >= 0 ? '+' : ''}${s.buildHeight - s.refHeight} px`.padEnd(12)}  ${s.label.slice(0, 44)}${s.pass ? '' : '  <- fix'}`),
+    : `  ${String(s.order).padStart(2, '0')}   ${String(s.match).padStart(3)}%   ${String(s.layout).padStart(3)}%    ${String(s.pixels).padStart(3)}%   ${`${s.buildHeight - s.refHeight >= 0 ? '+' : ''}${s.buildHeight - s.refHeight} px`.padEnd(12)}  ${s.label.slice(0, 44)}${s.pass ? '' : s.moving ? '  ~ moves' : '  <- fix'}`),
   ''
 ]
-const failing = worstFirst.filter(s => !s.pass)
+const failing = worstFirst.filter(s => !s.pass && !s.moving)
 if (failing.length) {
   lines.push('Fix first, worst on top:')
   for (const s of failing.slice(0, 6)) {
@@ -356,7 +370,26 @@ if (failing.length) {
   }
   if (failing.length > 6) lines.push(`  ...and ${failing.length - 6} more in report.json`)
 } else {
-  lines.push(`Every ${paired ? 'section' : 'strip'} is at or above the pass mark.`)
+  lines.push(`Every ${paired ? 'section' : 'strip'}${report.moving.length ? ' that holds still' : ''} is at or above the pass mark.`)
+}
+// Over the mark, and still wrong to the eye: text that is in the build but
+// transparent. A heading can be 2% of a section's pixels.
+const quiet = sections.filter(s => s.pass && s.issues.some(i => i.startsWith(UNSEEN)))
+if (quiet.length) {
+  lines.push('', 'Over the mark, but look at:')
+  for (const s of quiet) {
+    lines.push(`  ${String(s.order).padStart(2, '0')} ${s.label.slice(0, 50)} (${s.match}%)`)
+    for (const i of s.issues.filter(i => i.startsWith(UNSEEN))) lines.push(`       - ${i}`)
+  }
+}
+const movers = sections.filter(s => s.moving)
+if (movers.length) {
+  lines.push('', 'Moves on the live page (not counted, compare by eye):')
+  for (const s of movers) {
+    lines.push(`  ${String(s.order).padStart(2, '0')} ${s.label.slice(0, 50)} (${s.match}%)`)
+    for (const i of s.issues.slice(1).filter(i => !i.startsWith('most different') && !i.startsWith('the measured facts agree')).slice(0, 4)) lines.push(`       - ${i}`)
+    if (s.picture) lines.push(`       picture: ${s.picture}`)
+  }
 }
 if (pageIssues.length) lines.push('', 'Whole page:', ...pageIssues.map(i => `  - ${i}`))
 if (zoomed) lines.push('', `Zoom: ${zoomed}`)
