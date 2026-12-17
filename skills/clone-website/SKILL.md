@@ -1,11 +1,11 @@
 ---
 name: clone-website
-description: Rebuild a live web page in the user's own stack from its real code, then measure the result against the live page and fix what differs. Use when the user asks to rebuild, recreate, clone, copy, port or migrate a page or a site ("make this page in Next.js", "move our site off WordPress", "recreate this landing page in my project"), and wants a working page rather than one section or a mood. Needs a MiroMiro API key, Node 18 or newer, and Chrome.
+description: Clone a live web page into the user's own stack from its real code, then measure the result against the live page and fix what differs. Use when the user asks to clone, rebuild, recreate, copy, port or migrate a page or a site ("clone this page in Next.js", "move our site off WordPress", "recreate this landing page in my project"), and wants a working page rather than one section or a mood. Needs a MiroMiro API key, Node 18 or newer, and Chrome.
 ---
 
-# Rebuild a page from its real code, then measure it
+# Clone a page from its real code, then measure it
 
-A page rebuilt from a screenshot is a guess: the model sees a picture and invents the
+A page cloned from a screenshot is a guess: the model sees a picture and invents the
 spacing, the font sizes, the breakpoints and the hover states. This skill does not guess.
 The MiroMiro API reads the page in a real browser and returns each section as code with
 the values the page really uses. You place that code in the user's project, then scripts
@@ -113,10 +113,10 @@ Do this before building: the build step reads the live measurements. If a shot r
 sections "still invisible", shoot again with `--wait 2000`. A shot of the live page also
 watches each section for a few seconds and names the ones "moved by a script" (a product
 demo that plays, a carousel): their picture is one frame of many (`--no-watch` skips
-this, saving about three seconds per section). Videos are stopped on their first frame. If the live page cannot be
-opened from this machine, use `<cap>/reference.html` as the reference instead (shoot it
-without `--sections`) and tell the user the build is being measured against MiroMiro's
-copy, not the live page.
+this, saving about three seconds per section). Videos are stopped on their first frame.
+If the live page cannot be opened from this machine, use `<cap>/reference.html` as the
+reference instead (shoot it without `--sections`) and tell the user the build is being
+measured against MiroMiro's copy, not the live page.
 
 ## 3. Build
 

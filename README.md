@@ -20,6 +20,11 @@ npx skills add SoraiaBarroso/clone-website
   anything
 - Free and open source. A free API key runs it
 
+![The live homepage of miromiro.app next to the build the skill made of it](docs/live-vs-build.jpg)
+
+The right-hand page is the rebuild, not a screenshot of the original. The headline shows a
+different word because it rotates.
+
 ```
 you:    Clone https://example.com/pricing in this Next.js project.
 
@@ -30,6 +35,45 @@ agent:  captures the page         15 sections as React components, the design fi
         fixes the low ones         worst section first, measuring after each change
         reports                    the numbers, what is left, what it cost
 ```
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Paste a URL] --> B[Capture<br>every section as code,<br>images, fonts, design file]
+    B --> C[Build<br>one component a section,<br>in your project]
+    C --> D[Measure<br>live page vs build,<br>section by section]
+    D --> E{Every section<br>at 90 or above?}
+    E -- no --> F[Fix the worst section]
+    F --> D
+    E -- yes --> G[Check behavior<br>hover, click, scroll]
+    G --> H[Report the numbers]
+```
+
+For every section under the mark, the agent gets a line that says what is off and a
+picture: the live section, the build, and the pixels that differ in magenta. This one is a
+pricing table that came out 21 px too tall:
+
+![Live section, build and difference picture for a pricing table at 74% match](docs/section-report.png)
+
+and the report that goes with it:
+
+```
+Match 93% at 1440 px wide - 13 of 15 sections at or above 90%
+
+  #   match  layout  pixels  height        section
+  10    96%    98%     92%   +0 px         Why developers keep it pinned
+  11    74%    76%     75%   +21 px        Pay once, ship forever  <- fix
+  12    94%    94%     95%   +0 px         Your AI agent can use MiroMiro too
+
+Fix first, worst on top:
+  11 Pay once, ship forever (74%)
+       - most different between 847 and 967 px from the section's top
+       - 1 of 66 text lines are not in the build: "Ends in 14d 6h, then €99"
+```
+
+(That one turned out to be a bug in the API, fixed since: the same section now measures
+98%.)
 
 ## Why this one
 
