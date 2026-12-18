@@ -1,12 +1,51 @@
 // Shared helpers for the clone-website scripts. Node 18+, no dependencies.
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms))
 
+/** A path said as briefly as it can be: from the folder the command runs in, forward slashes. */
+export function short (path) {
+  const rel = relative(process.cwd(), String(path))
+  return (rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : String(path)).replace(/\\/g, '/')
+}
+
+/**
+ * Text settings a section takes from the page around it (shoot.mjs records
+ * them as `inherits`). A section comes back as its own root, so what the page
+ * set on <html> or <body> has to be given to it again. Returns one CSS rule, or ''.
+ */
+const INHERITED_TEXT = [
+  ['fontVariantNumeric', 'font-variant-numeric', ['normal']],
+  ['fontFeatureSettings', 'font-feature-settings', ['normal']],
+  ['fontVariationSettings', 'font-variation-settings', ['normal']],
+  ['fontKerning', 'font-kerning', ['auto']],
+  ['fontOpticalSizing', 'font-optical-sizing', ['auto']],
+  ['textRendering', 'text-rendering', ['auto']],
+  ['webkitFontSmoothing', '-webkit-font-smoothing', ['auto']],
+  ['letterSpacing', 'letter-spacing', ['normal', '0px']],
+  ['wordSpacing', 'word-spacing', ['normal', '0px']]
+]
+export function inheritedText (inherits) {
+  return INHERITED_TEXT.filter(([key, , plain]) => inherits?.[key] && !plain.includes(inherits[key])).map(([key, name]) => [name, inherits[key]])
+}
+export function inheritedTextRule (selector, inherits) {
+  const set = inheritedText(inherits)
+  return set.length ? `${selector}{${set.map(([name, value]) => `${name}:${value}`).join(';')}}` : ''
+}
+
 /** `--flag value`, `--flag=value` and bare `--flag` (true); everything else is positional. */
+// The language the measuring browser asks pages for. The API reads a page as an
+// English-speaking visitor would get it, so the measurement does the same: a
+// site that picks a language from the visitor's browser then shows this machine
+// what was captured, not a translation of it. --locale changes it.
+export function pageLocale (flags) {
+  const locale = typeof flags.locale === 'string' && flags.locale ? flags.locale : 'en-US'
+  return { locale, extraHTTPHeaders: { 'Accept-Language': `${locale},${locale.split('-')[0]};q=0.9` } }
+}
+
 export function parseArgs (argv, booleans = []) {
   const flags = {}
   const rest = []
@@ -112,12 +151,98 @@ export async function loadChromium () {
 /**
  * The Chrome that is installed on the machine, sandbox on. Edge is the
  * stand-in on a Windows machine without Chrome.
+ *
+ * Scrollbars take no room: a page that forces one (overflow-y: scroll on the
+ * root) is otherwise laid out 15 px narrower than a build that does not, and
+ * every section of it reads as shifted.
  */
 export async function launchBrowser () {
   const chromium = await loadChromium()
   let lastError
   for (const channel of ['chrome', 'msedge']) {
-    try { return await chromium.launch({ channel, chromiumSandbox: true }) } catch (e) { lastError = e }
+    try { return await chromium.launch({ channel, chromiumSandbox: true, args: ['--hide-scrollbars'] }) } catch (e) { lastError = e }
   }
   fail(`Could not start Chrome or Edge: ${String(lastError?.message || lastError).split('\n')[0]}\nInstall Google Chrome, then run this again.`, 3)
+}
+
+// A section's stylesheet, with every rule limited to that section's wrapper.
+// Two sections of one page can use the same class name for different things
+// (generated names such as .mm-div-3 start again in each section), so loaded
+// together one would restyle the other. :where() adds no weight to a selector:
+// a plain rule in css/fixes.css still wins by coming later.
+export function scopeCss (css, scope) {
+  const pre = `:where(${scope})`
+  const opens = (t, k) => t[k] === '"' || t[k] === "'" || (t[k] === '/' && t[k + 1] === '*')
+  const skip = (t, k) => { // past the string or comment that starts at k
+    if (t[k] === '/') { const e = t.indexOf('*/', k + 2); return e < 0 ? t.length : e + 2 }
+    const quote = t[k]
+    k++
+    while (k < t.length && t[k] !== quote) k += t[k] === '\\' ? 2 : 1
+    return k + 1
+  }
+  const close = (t, open) => { // the brace that closes the one at `open`
+    let depth = 0
+    for (let k = open; k < t.length;) {
+      if (opens(t, k)) { k = skip(t, k); continue }
+      if (t[k] === '{') depth++
+      else if (t[k] === '}' && --depth === 0) return k
+      k++
+    }
+    return t.length
+  }
+  const scoped = (selectors) => {
+    const parts = []
+    let depth = 0
+    let start = 0
+    for (let k = 0; k < selectors.length;) {
+      if (opens(selectors, k)) { k = skip(selectors, k); continue }
+      if (selectors[k] === '(' || selectors[k] === '[') depth++
+      else if (selectors[k] === ')' || selectors[k] === ']') depth--
+      else if (selectors[k] === ',' && !depth) { parts.push(selectors.slice(start, k)); start = k + 1 }
+      k++
+    }
+    parts.push(selectors.slice(start))
+    return parts.map(p => p.trim()).filter(Boolean)
+      .map(p => /^(:root|html|body)(?![\w-])/.test(p) ? p.replace(/^(:root|html|body)/, pre) : `${pre} ${p}`).join(', ')
+  }
+  const walk = (t) => {
+    let out = ''
+    for (let i = 0; i < t.length;) {
+      let k = i
+      while (k < t.length && t[k] !== '{' && t[k] !== ';' && t[k] !== '}') k = opens(t, k) ? skip(t, k) : k + 1
+      if (k >= t.length) { out += t.slice(i); break }
+      if (t[k] !== '{') { out += t.slice(i, k + 1); i = k + 1; continue }
+      const end = close(t, k)
+      const head = t.slice(i, k)
+      const lead = /^\s*/.exec(head)[0]
+      const prelude = head.replace(/\/\*[\s\S]*?\*\//g, '').trim()
+      const body = t.slice(k + 1, end)
+      // Rules inside these still need the scope; @keyframes, @font-face and the rest are left as they are.
+      if (/^@(media|supports|container|layer)\b/i.test(prelude)) out += `${lead}${prelude} {${walk(body)}}`
+      else if (prelude.startsWith('@') || !prelude) out += t.slice(i, end + 1)
+      else out += `${lead}${scoped(prelude)} {${body}}`
+      i = end + 1
+    }
+    return out
+  }
+  return walk(css)
+}
+
+// A page that reserves room for its scrollbar (scrollbar-gutter: stable, or a
+// scrollbar styled to a fixed width) is laid out 8 to 15 px narrower than the
+// window here, and a build without that rule is not: every section then reads
+// as shifted. In a visitor's browser both show a scrollbar and are the same
+// width, so in the pictures neither page gives the scrollbar any room.
+export async function noScrollbarRoom (context) {
+  await context.addInitScript(() => {
+    const add = () => {
+      if (!document.documentElement || document.getElementById('mm-no-scrollbar-room')) return
+      const style = document.createElement('style')
+      style.id = 'mm-no-scrollbar-room'
+      style.textContent = 'html,body{scrollbar-gutter:auto !important;scrollbar-width:none !important}html::-webkit-scrollbar,body::-webkit-scrollbar{display:none !important}'
+      ;(document.head || document.documentElement).appendChild(style)
+    }
+    add()
+    document.addEventListener('DOMContentLoaded', add)
+  })
 }

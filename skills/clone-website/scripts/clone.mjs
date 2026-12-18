@@ -2,13 +2,18 @@
 // clone.mjs - a page to a measured plain HTML + CSS site, in one command.
 //
 //   node clone.mjs <url> --out <site folder> [--capture <dir>]
-//                  [--by-section] [--max-credits 200] [--theme dark] [--skip design,fonts,shot,media]
+//                  [--by-section] [--max-credits 200] [--theme dark] [--skip design,fonts,shot,media] [--tokens css|tailwind]
 //
 // The four steps a plain site needs, in order, with the paths filled in:
 //   fetch-page.mjs   the page as code, design file, fonts, assets and media
 //   measure.mjs live the live page as the reference, at 1440 and 390 px
 //   assemble.mjs     index.html, one stylesheet per section, local assets
 //   measure.mjs build  the score per section at both widths, and the behavior
+//
+// The whole run takes 3 to 8 minutes, most of it in steps 2 and 4: give the
+// command that long, or run it in the background. If it is cut short, carry on
+// with the step it was in (the earlier ones are on disk and a repeated capture
+// is not charged again).
 //
 // It stops at the first step that fails and passes its exit code on (4 = this
 // key has no whole-page access: run again with --by-section). For a React or
@@ -20,7 +25,7 @@ import { fail, parseArgs, slugify } from './lib.mjs'
 
 const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'by-section', 'fresh'])
 if (flags.help || !rest[0] || typeof flags.out !== 'string') {
-  fail('Usage: node clone.mjs <url> --out <site folder> [--capture <dir>] [--by-section] [--max-credits 200] [--theme dark] [--skip design,fonts,shot,media]', flags.help ? 0 : 1)
+  fail('Usage: node clone.mjs <url> --out <site folder> [--capture <dir>] [--by-section] [--max-credits 200] [--theme dark] [--skip design,fonts,shot,media] [--tokens css|tailwind]', flags.help ? 0 : 1)
 }
 let pageUrl
 try { pageUrl = new URL(/^https?:\/\//i.test(rest[0]) ? rest[0] : `https://${rest[0]}`) } catch { fail(`Not a web address: ${rest[0]}`) }
@@ -34,10 +39,11 @@ const step = (title, script, args) => {
   const r = spawnSync(process.execPath, [fileURLToPath(new URL(`./${script}`, import.meta.url)), ...args], { stdio: 'inherit' })
   if (r.status !== 0) process.exit(r.status ?? 1)
 }
-const passed = ['max-credits', 'theme', 'skip'].flatMap(name => (typeof flags[name] === 'string' ? [`--${name}`, flags[name]] : []))
+const passed = ['max-credits', 'theme', 'skip', 'tokens'].flatMap(name => (typeof flags[name] === 'string' ? [`--${name}`, flags[name]] : []))
 
+console.log('This takes 3 to 8 minutes. If it is cut short, run the remaining steps one by one: nothing already done is lost.')
 step('1 of 4  Capture', 'fetch-page.mjs', [pageUrl.href, '--out', cap, ...passed, ...(flags['by-section'] ? ['--by-section'] : []), ...(flags.fresh ? ['--fresh'] : [])])
-step('2 of 4  The live page, as the reference', 'measure.mjs', ['live', cap])
-step('3 of 4  Build', 'assemble.mjs', [cap, '--out', site])
-step('4 of 4  Measure', 'measure.mjs', ['build', cap, join(site, 'index.html')])
+step('2 of 4  The live page, as the reference (1 to 3 minutes)', 'measure.mjs', ['live', cap])
+step('3 of 4  Build (under a minute)', 'assemble.mjs', [cap, '--out', site])
+step('4 of 4  Measure (1 to 3 minutes)', 'measure.mjs', ['build', cap, join(site, 'index.html')])
 console.log(`\nSite: ${join(site, 'index.html')}\nCapture, shots and reports: ${cap}`)

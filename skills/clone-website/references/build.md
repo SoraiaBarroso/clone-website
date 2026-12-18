@@ -14,11 +14,16 @@ text).
   (`dangerouslySetInnerHTML` / `v-html`) inside a wrapper with the class
   `mm-wrap mm-wrap-<order>`;
 - `name.html.js`: the markup as a string, untouched, its root marked `data-mm-section`;
-- `name.css`: the section's stylesheet, untouched. Class names are prefixed per section,
-  so all the stylesheets can load globally without colliding.
+- `name.css`: the section's stylesheet, with each rule limited to that section's
+  wrapper (`:where(.mm-wrap-4) .card { ... }`). Two sections of one page can use the
+  same class name for different things (generated names such as `.mm-div-3` start again
+  in every section), so without this one section restyles another. `:where()` adds no
+  weight to the selector: your own rule for `.card`, loaded later, still wins. Start it
+  with the wrapper (`.mm-wrap-4 .card`) when it is meant for one section only.
 
 and once: `page.css`, which gives each wrapper the container width measured on the live
-page (and, with a `live-390` shot, its side padding on a phone).
+page (and, with a `live-390` shot, its side padding on a phone), and `container-type` where the section's `@container` rules answered to a container
+above it on the live page.
 
 Then copy the assets to the public folder and run `localize.mjs` over the components
 folder. The html capture's stylesheets already carry the `@font-face` rules; `localize`
@@ -48,11 +53,34 @@ and do not come with it:
   and `w` under 1440 sits centered at that width; `live-390.json` gives its side padding
   on a phone the same way. `page.css` holds exactly these rules, one per section; a
   section that already brings its container is unaffected by a wrapper of the same width.
-  A section with `x: 0, w: 1440` is full-bleed.
+  A section with `x: 0, w: 1440` is full-bleed. `assemble.mjs` goes one step further:
+  it shoots its own first build and writes a container only for the sections whose box
+  there differs from the live one, centered or, on a page with a side column, off center
+  by the measured share. A section whose root is sized against its parent
+  (`width: calc(100% - 48px)`) would come out too narrow inside a container it never had.
 - **The space between sections.** Some sections bring their margin, some do not. The
   score report lists each gap that differs under "Whole page" ("space between sections
   03 and 04: 0 px, live has 128 px"). Put the difference as `margin-top` on that
   section's wrapper. Check it at 390 px too: the gap is often smaller there.
+
+Three more things belonged to the page, and the wrappers stand in for them:
+
+- **The query container.** A section's `@container` rules answer to the nearest
+  container above the element. When that container was above the section, the rules
+  never apply in the build: desktop paddings and font sizes stay at their phone values
+  while the phone build matches. `live-1440.json` records it per section (`container`),
+  and `page.css` gives that wrapper `container-type: inline-size`.
+- **The color behind the sections.** A dark page often keeps its color on a wrapper
+  between `<body>` and the sections, so no section carries it and the build shows white
+  bands beside or between them. `live-1440.json` records it per section (`backdrop`).
+  `assemble.mjs` makes the color behind most of the page the page background and puts
+  any other on that section's wrapper; `place.mjs` puts each on its wrapper, and the
+  page background of the project is yours to set.
+- **The anchor of absolutely placed parts.** A part placed with `position: absolute`
+  whose positioned parent was above the section answers to the page in the build and
+  lands at its top. `assemble.mjs` finds those parts in its first build shot (`adrift`
+  in `build-1440.json`) and makes only their wrappers `position: relative`. With
+  `place.mjs` it is yours to add: the build shot's json names the sections.
 
 When several sections share one width, one container component used around each of them
 is tidier than a rule per section: that is cleanup, do it after the first measure.
@@ -120,12 +148,20 @@ measure the first pass before believing them:
 - **A small decorative shape covers the section.** An absolutely positioned child lost
   the positioned parent it was sized against. Give the parent `position: relative` and
   its size back, or remove the decoration and say so.
+- **A section wears another section's styles** (a card in the wrong color, a button
+  drawn as a big box). Its stylesheet is loaded without the wrapper scope, or the
+  wrapper is missing: two sections use the same class name. Keep the `mm-wrap-<order>`
+  wrapper around each section and the stylesheets as `place.mjs` wrote them.
+- **Right on a phone, wrong on a desktop: paddings and type too small.** The section's
+  `@container` rules have no container (above). Check that `page.css` is loaded.
 - **The project's own global CSS restyles the sections** (a reset, base heading styles).
   The section stylesheets set what they need on their own classes; load them after the
   project's base styles.
 - **Sideways scroll.** One element is wider than the window, often a row that scrolled
-  horizontally on the live page or a decoration placed with a negative offset. Find it
-  with the browser, then clip its parent.
+  horizontally on the live page or a decoration placed with a negative offset. The live
+  page cut it off at the window's edge. `assemble.mjs` does the same when it sees it
+  (`html,body{overflow-x:clip}` in `page.css`); in a framework project add that rule to
+  the page, or clip the one parent.
 - **Images do not load.** Check that the files are where the base says, then run
   `localize.mjs` again. It cannot undo a wrong base: if the first run wrote a bad path,
   place the sections again with `--force`.

@@ -11,7 +11,7 @@ format) or have to explain a cost or an error.
 | `/site/page` | One whole page: every section as code, in page order, plus `pagePreviewUrl` | 30 (paid plans and credit packs only) |
 | `/code` | One section as code, by `section=` name or `selector=`; lists every section of the page in `sections` | 10 |
 | `/design-md` | The site's design as a DESIGN.md file | 20 |
-| `/extract` | Every design token, raw (colors, type, spacing, radii, shadows) | 10 |
+| `/extract` | Every design token (colors, type, spacing, radii, shadows, breakpoints); `format=css`, `tailwind` or `dtcg` returns them as a theme file | 10 |
 | `/brand` | Logo, color roles, fonts, title and description | 10 |
 | `/fonts` | Font families and files | 5 |
 | `/images`, `/svg`, `/videos`, `/audio` | The media a page uses: addresses, and inline SVG as code | 1 each |
@@ -37,8 +37,8 @@ Good to know:
   picture from `/images` this way.
 - The media calls read the page's HTML and load it in a browser by themselves when that
   is not enough (`usage.autoRender` says so). `render=true` forces the browser, for media
-  that only load on scroll. Audio is not part of a capture: call `/audio` by hand when a
-  page has a player.
+  that only load on scroll. The capture calls `/svg`, `/videos`, `/audio` and `/lottie`,
+  and `/extract` when run with `--tokens`.
 - `previewUrl` and `pagePreviewUrl` are pages that show a result rendered. They are
   unlisted and expire after 30 days. `pagePreviewUrl` with `?download=1` is the whole page
   as one HTML file: that is `reference.html`.

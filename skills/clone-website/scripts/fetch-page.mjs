@@ -3,7 +3,8 @@
 //
 //   node fetch-page.mjs <url> [--framework html|tailwind|jsx|vue] [--out <dir>]
 //                             [--theme dark] [--by-section] [--fresh] [--max-credits 200]
-//                             [--skip design,fonts,shot,media,assets] [--asset-base clone/]
+//                             [--skip design,fonts,shot,media,assets] [--tokens css|tailwind|dtcg|json] [--asset-base clone/]
+//                             [--tokens css|tailwind|dtcg|json]
 //   node fetch-page.mjs <site> --list     the site's pages, grouped by layout (0 credits)
 //
 // What lands in <dir> (default .miromiro/<host>[-<path>]):
@@ -12,14 +13,18 @@
 //   reference.html     the whole page assembled by MiroMiro, one self-contained file
 //   design/DESIGN.md   colors, type, spacing and components as a design file
 //   design/fonts.json  font families and files; design/fonts.css  the @font-face rules
+//   design/tokens.json with --tokens: every design token, and the same as CSS
+//                      variables (tokens.css), a Tailwind theme (tailwind-theme.txt)
+//                      or W3C tokens (tokens.dtcg.json)
 //   shots/live-api.webp  the live page, full height, 1440 px wide
 //   assets/files/*     local copies of the images, videos and fonts the code uses
 //   assets/assets.json { remote address: file name }
-//   media/media.json   everything else the page carries: every image, SVG, video and
-//                      Lottie animation, with the local file when one was saved
+//   media/media.json   everything else the page carries: every image, SVG, video,
+//                      audio file and Lottie animation, with the local file when
+//                      one was saved
 //   media/svg/*.svg    each icon and logo as its own file
-//   media/lottie/*, media/video/*, media/head/*   animation files, video files,
-//                      the favicon and the social preview image
+//   media/lottie/*, media/video/*, media/audio/*, media/head/*   animation, video
+//                      and audio files, the favicon and the social preview image
 //
 // The code never passes through the model: it goes from the API to these files.
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -45,6 +50,8 @@ if (!EXT[framework]) fail(`--framework must be html, tailwind, jsx or vue (got $
 const theme = flags.theme === 'dark' ? 'dark' : undefined
 const skip = new Set(String(flags.skip || '').split(',').map(s => s.trim()).filter(Boolean))
 const maxCredits = Number(flags['max-credits'] || 200)
+const tokenFormat = flags.tokens === undefined ? null : String(flags.tokens === true ? 'css' : flags.tokens).toLowerCase()
+if (tokenFormat && !['css', 'tailwind', 'dtcg', 'json'].includes(tokenFormat)) fail(`--tokens must be css, tailwind, dtcg or json (got ${tokenFormat}).`)
 const hostSlug = slugify(pageUrl.hostname.replace(/^www\./, '') + (pageUrl.pathname.length > 1 ? '-' + pageUrl.pathname : ''), 60)
 const out = resolve(String(flags.out || join('.miromiro', hostSlug)))
 
@@ -58,17 +65,18 @@ let remaining = null
 const spentBy = {}
 const notes = []
 
-async function api (path, params, { timeout = 200000, retries = 1 } = {}) {
+async function api (path, params, { timeout = 200000, retries = 1, raw = false } = {}) {
   const u = new URL(API + path)
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== false) u.searchParams.set(k, String(v))
   for (let attempt = 0; ; attempt++) {
     let res, body
     try {
       res = await fetch(u, {
-        headers: { Authorization: `Bearer ${KEY}`, 'User-Agent': 'clone-website-skill/0.3 (+fetch-page.mjs)' },
+        headers: { Authorization: `Bearer ${KEY}`, 'User-Agent': 'clone-website-skill/0.4 (+fetch-page.mjs)' },
         signal: AbortSignal.timeout(timeout)
       })
       const text = await res.text()
+      if (raw && res.ok) return { ok: true, status: res.status, text }
       try { body = JSON.parse(text) } catch { body = { message: text.slice(0, 300) } }
     } catch (e) {
       if (attempt < retries) { await sleep(2000); continue }
@@ -205,9 +213,27 @@ if (mode === 'page' && result.skipped?.length) {
   result.skipped = left.length ? left : undefined
 }
 
+// A section that came back as an empty shell: the page drew it with a script
+// after it was read (a lazy block, a widget). One more read by itself, then it
+// is named, so nobody tries to fix a build that has nothing to show.
+const isEmpty = s => {
+  const code = String(s.code || '')
+  return !/<(img|svg|video|canvas|picture|iframe|input|button)\b/i.test(code) && code.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, '').trim().length === 0
+}
+const emptySections = []
+for (const [i, s] of result.sections.entries()) {
+  if (!isEmpty(s)) continue
+  let again = null
+  if (s.selector && spent + CODE_CREDITS <= maxCredits) again = await api('/code', { ...base, selector: s.selector, fresh: true })
+  if (again?.ok && !isEmpty(again.body)) { result.sections[i] = { ...again.body, order: s.order, label: s.label, selector: s.selector }; continue }
+  emptySections.push(i + 1)
+  notes.push(`section ${String(i + 1).padStart(2, '0')} "${String(s.label || '').slice(0, 40)}" came back empty: the live page draws it with a script after loading, so there is no code to place. Rebuild it by hand from the live page, or leave it out, and say so in the hand-over.`)
+}
+
 // ── 2. Design file, fonts, images + a full-height picture of the live page ──
 // Media (--skip media leaves it out): the page's SVGs, videos and Lottie
-// animations, 1 + 1 + 3 credits. The image list rides on the screenshot call.
+// animations and audio files, 1 + 1 + 3 + 1 credits. The image list rides on
+// the screenshot call. --tokens adds every design token (10 credits).
 const wantMedia = !skip.has('media')
 const wantShot = !skip.has('shot')
 const extras = await Promise.all([
@@ -216,10 +242,15 @@ const extras = await Promise.all([
   wantShot || wantMedia ? api('/images', { url: pageUrl.href, ...(wantShot ? { render: 'true', screenshot: 'full' } : {}) }, { timeout: 90000 }) : null,
   wantMedia ? api('/svg', { url: pageUrl.href }, { timeout: 60000 }) : null,
   wantMedia ? api('/videos', { url: pageUrl.href }, { timeout: 60000 }) : null,
-  wantMedia ? api('/lottie', { url: pageUrl.href }, { timeout: 60000 }) : null
+  wantMedia ? api('/lottie', { url: pageUrl.href }, { timeout: 60000 }) : null,
+  wantMedia ? api('/audio', { url: pageUrl.href }, { timeout: 60000 }) : null,
+  tokenFormat ? api('/extract', { url: pageUrl.href, theme, merge: 'true' }, { timeout: 90000 }) : null
 ])
-const [design, fonts, images, svgs, videos, lotties] = extras
-for (const [name, r] of [['DESIGN.md', design], ['fonts', fonts], ['images and screenshot', images], ['SVGs', svgs], ['videos', videos], ['Lottie animations', lotties]]) {
+const [design, fonts, images, svgs, videos, lotties, audio, tokens] = extras
+// The same tokens in the shape the project wants. The read is kept for a day,
+// so this second call is not charged again.
+const tokensText = tokens?.ok && tokenFormat !== 'json' ? await api('/extract', { url: pageUrl.href, theme, merge: 'true', format: tokenFormat }, { timeout: 90000, raw: true }) : null
+for (const [name, r] of [['DESIGN.md', design], ['fonts', fonts], ['images and screenshot', images], ['SVGs', svgs], ['videos', videos], ['Lottie animations', lotties], ['audio', audio], ['design tokens', tokens]]) {
   if (r && !r.ok) notes.push(`${name} not captured: ${r.message}`)
 }
 
@@ -268,6 +299,7 @@ const assetMap = {}
 // whichever format was asked for: those become real files plus design/fonts.css.
 let reference = null
 let fontsCss = ''
+const fontFiles = new Map()
 if (result.pagePreviewUrl) {
   try {
     const res = await fetch(`${result.pagePreviewUrl}?download=1`, { signal: AbortSignal.timeout(60000) })
@@ -287,8 +319,11 @@ if (result.pagePreviewUrl) {
         const italic = /font-style:\s*italic/.test(rule) ? '-italic' : ''
         for (const d of [...rule.matchAll(/url\(\s*["']?data:([^;,]+);base64,([A-Za-z0-9+/=]+)["']?\s*\)/g)]) {
           const ext = (d[1].split('/')[1] || 'woff2').replace(/[^a-z0-9]/gi, '').replace(/^font/, '') || 'woff2'
-          const name = `${family}${weight ? '-' + weight : ''}${italic}-${++n}.${ext}`
-          await writeFile(join(out, 'assets', 'files', name), Buffer.from(d[2], 'base64'))
+          const fontBytes = Buffer.from(d[2], 'base64')
+          const fontDigest = `assets/files|${createHash('sha1').update(fontBytes).digest('hex')}`
+          // One file per font: a variable font is declared once per weight with the same bytes.
+          const name = fontFiles.get(fontDigest) || `${family}${weight ? '-' + weight : ''}${italic}-${++n}.${ext}`
+          if (!fontFiles.has(fontDigest)) { fontFiles.set(fontDigest, name); await writeFile(join(out, 'assets', 'files', name), fontBytes) }
           assetMap[`mm-font:${name}`] = name
           rule = rule.replace(d[0], `url("mm-font:${name}")`)
         }
@@ -302,8 +337,9 @@ if (result.pagePreviewUrl) {
 // from the address, and a second file of the same name gets a short hash.
 const MEDIA_TYPES = /^(image|font|video|audio)\/|^application\/(font|vnd\.ms-fontobject|x-font|octet-stream)/i
 const takenNames = new Map()
+const savedBytes = new Map()
 async function download (url, folder, accept = MEDIA_TYPES) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(30000), headers: { 'User-Agent': 'Mozilla/5.0 (compatible; clone-website-skill/0.3)' } })
+  const res = await fetch(url, { signal: AbortSignal.timeout(30000), headers: { 'User-Agent': 'Mozilla/5.0 (compatible; clone-website-skill/0.4)' } })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const type = res.headers.get('content-type') || ''
   if (!accept.test(type)) throw new Error(`not a media file (${type || 'no type'})`)
@@ -313,6 +349,9 @@ async function download (url, folder, accept = MEDIA_TYPES) {
   const dot = raw.lastIndexOf('.')
   const ext = (dot > 0 ? raw.slice(dot + 1) : (type.split('/')[1] || 'bin').split(/[;+]/)[0]).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 6) || 'bin'
   const stem = slugify(dot > 0 ? raw.slice(0, dot) : raw, 40) || 'file'
+  // The same bytes under a second address (a font served from two paths): one file, two entries in the map.
+  const digest = `${folder}|${createHash('sha1').update(bytes).digest('hex')}`
+  if (savedBytes.has(digest)) return savedBytes.get(digest)
   if (!takenNames.has(folder)) takenNames.set(folder, new Set())
   const taken = takenNames.get(folder)
   let name = `${stem}.${ext}`
@@ -320,6 +359,7 @@ async function download (url, folder, accept = MEDIA_TYPES) {
   taken.add(name)
   await mkdir(join(out, folder), { recursive: true })
   await writeFile(join(out, folder, name), bytes)
+  savedBytes.set(digest, name)
   return name
 }
 // Several at a time; `each` never throws.
@@ -341,7 +381,7 @@ await writeFile(join(out, 'assets', 'assets.json'), JSON.stringify(assetMap, nul
 // same material as separate files, for when a section becomes real components:
 // each SVG by itself, the animation files a script was playing, the videos,
 // and what goes in the page head.
-const media = { images: [], svgs: [], videos: [], lotties: [] }
+const media = { images: [], svgs: [], videos: [], lotties: [], audio: [] }
 const mediaFailed = []
 if (wantMedia) {
   const noteFail = (url, e) => mediaFailed.push({ url, error: String(e?.message || e) })
@@ -395,6 +435,12 @@ if (wantMedia) {
       try { v.posterFile = `media/video/${await download(v.poster, 'media/video', /^image\//i)}` } catch (e) { noteFail(v.poster, e) }
     })
   }
+  if (audio?.ok) {
+    media.audio = (audio.body.audio || []).slice(0, 30).map(a => ({ ...a, ...(assetMap[a.url] ? { file: `assets/files/${assetMap[a.url]}` } : {}) }))
+    await pool(media.audio.filter(a => !a.file).slice(0, 6), async a => {
+      try { a.file = `media/audio/${await download(a.url, 'media/audio', /^audio\/|octet-stream|video\/(mp4|ogg|webm)/i)}` } catch (e) { noteFail(a.url, e) }
+    }, 2)
+  }
   await mkdir(join(out, 'media'), { recursive: true })
   await writeFile(join(out, 'media', 'media.json'), JSON.stringify({ ...media, failed: mediaFailed.length ? mediaFailed : undefined }, null, 2))
 }
@@ -432,6 +478,13 @@ if (fontsCss) {
   await writeFile(join(out, 'design', 'fonts.css'), localize(fontsCss))
   designFiles.fontsCss = 'design/fonts.css'
 }
+if (tokens?.ok) {
+  const { usage, ...tokenBody } = tokens.body
+  await writeFile(join(out, 'design', 'tokens.json'), JSON.stringify(tokenBody, null, 2))
+  designFiles.tokens = 'design/tokens.json'
+  const named = { css: 'tokens.css', tailwind: 'tailwind-theme.txt', dtcg: 'tokens.dtcg.json' }[tokenFormat]
+  if (named && tokensText?.ok && tokensText.text.trim()) { await writeFile(join(out, 'design', named), tokensText.text); designFiles.tokensAs = `design/${named}` } else if (named) notes.push(`design tokens as ${tokenFormat} not captured${tokensText?.message ? `: ${tokensText.message}` : ''}; design/tokens.json has them`)
+}
 if (design?.ok && design.body.designMd) { await writeFile(join(out, 'design', 'DESIGN.md'), design.body.designMd); designFiles.designMd = 'design/DESIGN.md' }
 if (fonts?.ok) { await writeFile(join(out, 'design', 'fonts.json'), JSON.stringify({ families: fonts.body.families, fonts: fonts.body.fonts, googleFontsLinks: fonts.body.googleFontsLinks }, null, 2)); designFiles.fonts = 'design/fonts.json' }
 let apiShot = null
@@ -463,11 +516,12 @@ const manifest = {
   reference,
   sections: manifestSections,
   skipped: result.skipped,
+  empty: emptySections.length ? emptySections : undefined,
   failed: result.failed,
   design: designFiles,
   shots: { api: apiShot },
   assets: { map: 'assets/assets.json', dir: 'assets/files', count: Object.keys(assetMap).length, base: assetBase, failed: assetFailed.length ? assetFailed : undefined },
-  media: wantMedia ? { index: 'media/media.json', images: media.images.length, svgs: media.svgs.length, videos: media.videos.length, lotties: media.lotties.length } : undefined,
+  media: wantMedia ? { index: 'media/media.json', images: media.images.length, svgs: media.svgs.length, videos: media.videos.length, lotties: media.lotties.length, audio: media.audio.length } : undefined,
   credits: { spent, remaining },
   notes
 }
@@ -483,9 +537,10 @@ const lines = [
   ...manifestSections.map(s => `    ${s.files.code.split('/')[1].padEnd(nameWidth)}  ${kb(s.bytes.code + s.bytes.css).padStart(7)}  ${s.label.slice(0, 48)}`),
   reference ? `  whole page, one file     ->  ${rel('reference.html')}` : null,
   designFiles.designMd ? `  design file              ->  ${rel('design/DESIGN.md')}` : null,
+  designFiles.tokens ? `  design tokens            ->  ${rel(designFiles.tokensAs || designFiles.tokens)}${designFiles.tokensAs ? `  (all of them: ${rel(designFiles.tokens)})` : ''}` : null,
   apiShot ? `  live page picture        ->  ${rel(apiShot)}` : null,
   `  ${manifest.assets.count} asset files           ->  ${rel('assets/files')}/  (map: ${rel('assets/assets.json')})`,
-  wantMedia ? `  media                    ->  ${rel('media')}/  (${media.svgs.length} SVGs, ${media.videos.length} videos, ${media.lotties.length} Lottie animations, ${media.images.length} images listed in media.json)` : null,
+  wantMedia ? `  media                    ->  ${rel('media')}/  (${media.svgs.filter(s => String(s.file || '').startsWith('media/svg/')).length} SVG files in media/svg, ${media.svgs.filter(s => String(s.file || '').startsWith('assets/')).length} more among the assets; ${media.videos.length} videos, ${media.lotties.length} Lottie animations, ${media.audio.length} audio files, ${media.images.length} images: all listed in media.json)` : null,
   manifest.pagePreviewUrl ? `  preview link (30 days)   ->  ${manifest.pagePreviewUrl}` : null,
   `  credits: ${spent} spent${remaining !== null ? `, ${remaining} left` : ''}   (${Object.entries(spentBy).map(([p, n]) => `${p.slice(1)} ${n}`).join(', ')}; 0 = from today's cache)`,
   designFiles.fontsCss ? `  font rules               ->  ${rel('design/fonts.css')}` : null,

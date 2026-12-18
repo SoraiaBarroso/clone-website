@@ -18,7 +18,7 @@
 import { readFile, writeFile, mkdir, readdir, unlink } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { fail, launchBrowser, parseArgs, slugify } from './lib.mjs'
+import { fail, inheritedText, launchBrowser, parseArgs, short, slugify } from './lib.mjs'
 
 const { flags } = parseArgs(process.argv.slice(2), ['help', 'all'])
 if (flags.help || !flags.ref || !flags.build) fail('Usage: node score.mjs --ref <shot> --build <shot> [--out <dir>] [--pass 90] [--all] [--zoom <order>]', flags.help ? 0 : 1)
@@ -213,9 +213,16 @@ try {
         const first = measure(p.ref.box.y, p.ref.box.h, p.build.box.y, p.build.box.h, p.label, p.order, false)
         const withPicture = wantAll || first.match < passMark
         const row = { order: p.order, label: p.label, ...(withPicture ? measure(p.ref.box.y, p.ref.box.h, p.build.box.y, p.build.box.h, p.label, p.order, true) : first) }
-        if (zoomOrder === p.order) row.zoom = zoom(p.ref.box.y, p.ref.box.h, p.build.box.y, p.build.box.h, row.worst, `${String(p.order).padStart(2, '0')} ${p.label}`.slice(0, 60))
+        row.p = p
+        // The side-by-side picture shows a wide section at a third of its size:
+        // a short one is unreadable there, so it gets its zoom without being asked.
+        if (zoomOrder === p.order || (row.match < passMark && Math.min(p.ref.box.h, p.build.box.h) < 320)) row.zoom = zoom(p.ref.box.y, p.ref.box.h, p.build.box.y, p.build.box.h, row.worst, `${String(p.order).padStart(2, '0')} ${p.label}`.slice(0, 60))
         out.push(row)
       }
+      // And the worst section always has one.
+      const worstRow = out.filter(r => !r.missing && r.match < passMark).sort((a, b) => a.match - b.match)[0]
+      if (worstRow && !worstRow.zoom) worstRow.zoom = zoom(worstRow.p.ref.box.y, worstRow.p.ref.box.h, worstRow.p.build.box.y, worstRow.p.build.box.h, worstRow.worst, `${String(worstRow.order).padStart(2, '0')} ${worstRow.label}`.slice(0, 60))
+      for (const r of out) delete r.p
     } else {
       const H = Math.min(refImg.naturalHeight, buildImg.naturalHeight)
       const band = 800
@@ -261,6 +268,30 @@ function facts (r, b) {
   if (r.heading && b.heading) {
     for (const k of ['fontSize', 'fontWeight']) if (r.heading[k] !== b.heading[k]) issues.push(`heading ${k}: ${b.heading[k]}, live has ${r.heading[k]}`)
     if (colorsDiffer(r.heading.color, b.heading.color)) issues.push(`heading color: ${b.heading.color}, live has ${r.heading.color}`)
+    for (const [k, label] of [['letterSpacing', 'letter-spacing'], ['wordSpacing', 'word-spacing'], ['variantNumeric', 'font-variant-numeric'], ['featureSettings', 'font-feature-settings']]) {
+      if (r.heading[k] !== undefined && b.heading[k] !== undefined && r.heading[k] !== b.heading[k]) issues.push(`heading ${label}: ${b.heading[k]}, live has ${r.heading[k]}`)
+    }
+    // Same words, same size, another width: the letters or the gaps between them are drawn differently.
+    if (r.heading.width && b.heading.width && norm(r.heading.text) === norm(b.heading.text) && r.heading.fontSize === b.heading.fontSize && Math.abs(r.heading.width - b.heading.width) >= 3) {
+      issues.push(`the heading's words are ${b.heading.width} px wide, ${r.heading.width} px on the live page, at the same size: a text setting differs (see "Whole page" for what the sections inherit), or the font file is another one`)
+    }
+  }
+  // The same words set in another size or line height. Line height is the one
+  // that hides: the letters look right and every block is a few px taller.
+  if (r.type?.length && b.type?.length) {
+    const mine = new Map(b.type.map(x => [norm(x.t), x]))
+    const px = v => (/px$/.test(v || '') ? parseFloat(v) : null)
+    const off = { size: [], line: [] }
+    let both = 0
+    for (const x of r.type) {
+      const y = mine.get(norm(x.t))
+      if (!y) continue
+      both++
+      if (px(x.s) !== null && px(y.s) !== null && Math.abs(px(x.s) - px(y.s)) >= 0.5) off.size.push(`${JSON.stringify(x.t.slice(0, 30))} ${y.s}, live has ${x.s}`)
+      else if (x.l !== y.l && (px(x.l) === null || px(y.l) === null || Math.abs(px(x.l) - px(y.l)) >= 1)) off.line.push(`${JSON.stringify(x.t.slice(0, 30))} ${y.l} at ${y.s}, live has ${x.l}`)
+    }
+    if (off.size.length) issues.push(`${off.size.length} of ${both} text lines are in another font size: ${off.size.slice(0, 3).join('; ')}`)
+    if (off.line.length) issues.push(`${off.line.length} of ${both} text lines have another line height: ${off.line.slice(0, 3).join('; ')}${off.line.length >= 3 ? ' (when it is most lines of a section, the section root carries a line-height in px where the live page inherits a factor such as 1.5: set the factor on the root)' : ''}`)
   }
   // A transparent root on either side says nothing: the color then comes from an ancestor.
   if (colorsDiffer(r.background, b.background)) issues.push(`background: ${b.background}, live has ${r.background}`)
@@ -270,7 +301,7 @@ function facts (r, b) {
 await mkdir(outDir, { recursive: true })
 // Pictures from an earlier run would show sections as they no longer are.
 for (const name of await readdir(outDir)) if (/^\d\d-.*\.png$/.test(name)) await unlink(join(outDir, name)).catch(() => {})
-let zoomed = null
+const zoomed = []
 const refByOrder = new Map(refSections.map(s => [s.order, s]))
 const buildByOrder = new Map(buildSections.map(s => [s.order, s]))
 const sections = []
@@ -294,28 +325,56 @@ for (const s of results.sections) {
     picture = `${stem}.png`
     await writeFile(picture, Buffer.from(s.picture.split(',')[1], 'base64'))
   }
+  let zoomPicture
   if (s.zoom) {
-    await writeFile(`${stem}.zoom.png`, Buffer.from(s.zoom.split(',')[1], 'base64'))
-    zoomed = `${stem}.zoom.png`
+    zoomPicture = `${stem}.zoom.png`
+    await writeFile(zoomPicture, Buffer.from(s.zoom.split(',')[1], 'base64'))
+    zoomed.push(zoomPicture)
   }
-  if (!s.missing && s.match < passMark && !issues.filter(i => !i.startsWith('most different')).length) issues.push(`the measured facts agree (size, text, images, fonts, heading), so the cause is visual: open the picture, or run again with --zoom ${s.order} for that part at full size`)
+  // Pages are shot up to a fixed height. A section that reaches past it is only partly in the picture.
+  const refBox = refByOrder.get(s.order)?.box
+  const inPicture = refBox && refBox.h > 0 ? Math.max(0, Math.min(1, (results.refSize[1] - refBox.y) / refBox.h)) : 1
+  const cut = !s.missing && inPicture < 0.98
+  if (cut) issues.unshift(`only the first ${Math.round(inPicture * 100)}% of this section is in the picture (it stops at ${results.refSize[1]} px), so the score covers that part`)
+  if (!s.missing && s.match < passMark && !issues.filter(i => !i.startsWith('most different')).length) issues.push(`the measured facts agree (size, text, images, fonts, heading), so the cause is visual: open the picture${zoomPicture ? ' and its zoom' : `, or run again with --zoom ${s.order} for that part at full size`}`)
   // A section a script keeps moving on the live page (shoot.mjs watched it
   // change) is one frame of many in each picture: below the mark, it is set
   // aside instead of being called a miss.
-  const moving = !s.missing && s.match < passMark && paired && (refByOrder.get(s.order)?.moves || buildByOrder.get(s.order)?.moves) && Math.abs(s.buildHeight - s.refHeight) <= Math.max(12, s.refHeight * 0.02)
+  const moving = !s.missing && s.match < passMark && paired && (refByOrder.get(s.order)?.moves || buildByOrder.get(s.order)?.moves) && Math.abs(s.buildHeight - s.refHeight) <= Math.max(4, s.refHeight * 0.01)
   if (moving) issues.unshift('a script keeps this section moving on the live page (a demo that plays, a carousel), so the two pictures show different moments: compare it by eye, and by the facts below if any')
-  sections.push({ order: s.order, label: s.label, match: s.match, layout: s.layout, pixels: s.pixels, refHeight: s.refHeight, buildHeight: s.buildHeight, pass: s.match >= passMark, moving: moving || undefined, issues, picture })
+  sections.push({ order: s.order, label: s.label, match: s.match, layout: s.layout, pixels: s.pixels, refHeight: s.refHeight, buildHeight: s.buildHeight, pass: s.match >= passMark, moving: moving || undefined, cut: cut ? Math.round(inPicture * 100) : undefined, issues, picture, zoom: zoomPicture })
 }
 const weight = s => Math.max(1, s.refHeight || 1)
-const judged = sections.some(s => !s.moving) ? sections.filter(s => !s.moving) : sections
+// Not judged: a section a script keeps moving, and one that is less than half in the picture.
+const aside = s => s.moving || (s.cut !== undefined && s.cut < 50)
+const judged = sections.some(s => !aside(s)) ? sections.filter(s => !aside(s)) : sections
 const overall = Math.round(judged.reduce((n, s) => n + s.match * weight(s), 0) / Math.max(1, judged.reduce((n, s) => n + weight(s), 0)))
 
 const pageIssues = []
+// Two pages in two languages: every text line is "missing" and every score is
+// low, for a reason that is not in the build.
+if (paired) {
+  const liveLines = refSections.flatMap(s => s.text || [])
+  const buildBlob = norm(buildSections.flatMap(s => s.text || []).join(' '))
+  const shared = liveLines.filter(l => buildBlob.includes(norm(l))).length
+  if (liveLines.length >= 20 && shared / liveLines.length < 0.35) {
+    pageIssues.push(`only ${Math.round(shared / liveLines.length * 100)}% of the live page's text is in the build (live starts ${JSON.stringify(String(liveLines[0]).slice(0, 50))}): this machine may be shown another language or version of the page than the API read. Shoot the live page again with --locale set to the capture's language (measure.mjs live <cap> --locale en-US), or measure against the capture itself with --reference`)
+  }
+}
 if (build.meta?.overflowX) pageIssues.push(`the build scrolls sideways: ${build.meta.overflowX} px wider than the window`)
 if (build.meta?.failedRequests?.length) pageIssues.push(`${build.meta.failedRequests.length} requests fail in the build: ${build.meta.failedRequests.slice(0, 3).map(f => f.url).join(', ')}`)
 if (build.meta?.consoleErrors?.length) pageIssues.push(`${build.meta.consoleErrors.length} script errors in the build: ${build.meta.consoleErrors[0]}`)
 if (results.refSize[0] !== results.buildSize[0]) pageIssues.push(`the two pictures are not the same width (${results.refSize[0]} vs ${results.buildSize[0]} px): shoot both with the same --width`)
 if (paired && ref.meta && build.meta && Math.abs(ref.meta.height - build.meta.height) > 40) pageIssues.push(`page height: ${build.meta.height} px, live is ${ref.meta.height} px`)
+// What the live page sets once, on its root, for all its text. It is in no section's code.
+if (paired && ref.meta?.inherits && build.meta?.inherits) {
+  const mine = new Map(inheritedText(build.meta.inherits))
+  for (const [name, value] of inheritedText(ref.meta.inherits)) {
+    if (mine.get(name) !== value) pageIssues.push(`the live page gives all its text ${name}: ${value} from its root; the build's sections get ${mine.get(name) || 'the default'}. Set it on the wrappers (.mm-wrap) or the page root: it changes letter shapes or the gaps between words in every section`)
+  }
+}
+const cutSections = sections.filter(s => s.cut !== undefined)
+if (cutSections.length) pageIssues.push(`the picture stops at ${results.refSize[1]} px: ${cutSections.map(s => `section ${String(s.order).padStart(2, '0')} is ${s.cut}% in it`).join(', ')}${cutSections.some(s => s.cut < 50) ? ' (under half: not counted, check it by eye)' : ''}`)
 // The space between two sections belongs to the page, not to either section,
 // so it does not come with them and no section's score shows it.
 if (paired) {
@@ -357,16 +416,21 @@ const lines = [
   '  #   match  layout  pixels  height        section',
   ...sections.map(s => s.buildHeight === undefined
     ? `  ${String(s.order).padStart(2, '0')}   --     --      --      missing       ${s.label.slice(0, 44)}`
-    : `  ${String(s.order).padStart(2, '0')}   ${String(s.match).padStart(3)}%   ${String(s.layout).padStart(3)}%    ${String(s.pixels).padStart(3)}%   ${`${s.buildHeight - s.refHeight >= 0 ? '+' : ''}${s.buildHeight - s.refHeight} px`.padEnd(12)}  ${s.label.slice(0, 44)}${s.pass ? '' : s.moving ? '  ~ moves' : '  <- fix'}`),
+    : s.cut !== undefined && s.cut < 50
+    ? `  ${String(s.order).padStart(2, '0')}   --     --      --      ${`${s.buildHeight - s.refHeight >= 0 ? '+' : ''}${s.buildHeight - s.refHeight} px`.padEnd(12)}  ${s.label.slice(0, 44)}  ~ cut off, not judged`
+    : s.buildHeight === undefined
+    ? `  ${String(s.order).padStart(2, '0')}   --     --      --      missing       ${s.label.slice(0, 44)}`
+    : `  ${String(s.order).padStart(2, '0')}   ${String(s.match).padStart(3)}%   ${String(s.layout).padStart(3)}%    ${String(s.pixels).padStart(3)}%   ${`${s.buildHeight - s.refHeight >= 0 ? '+' : ''}${s.buildHeight - s.refHeight} px`.padEnd(12)}  ${s.label.slice(0, 44)}${s.cut !== undefined && s.cut < 50 ? '  ~ cut off' : s.pass ? '' : s.moving ? '  ~ moves' : '  <- fix'}`),
   ''
 ]
-const failing = worstFirst.filter(s => !s.pass && !s.moving)
+const failing = worstFirst.filter(s => !s.pass && !aside(s))
 if (failing.length) {
   lines.push('Fix first, worst on top:')
   for (const s of failing.slice(0, 6)) {
     lines.push(`  ${String(s.order).padStart(2, '0')} ${s.label.slice(0, 50)} (${s.match}%)`)
     for (const i of s.issues.slice(0, 6)) lines.push(`       - ${i}`)
-    if (s.picture) lines.push(`       picture: ${s.picture}`)
+    if (s.picture) lines.push(`       picture: ${short(s.picture)}`)
+    if (s.zoom) lines.push(`       zoom, full size: ${short(s.zoom)}`)
   }
   if (failing.length > 6) lines.push(`  ...and ${failing.length - 6} more in report.json`)
 } else {
@@ -388,10 +452,9 @@ if (movers.length) {
   for (const s of movers) {
     lines.push(`  ${String(s.order).padStart(2, '0')} ${s.label.slice(0, 50)} (${s.match}%)`)
     for (const i of s.issues.slice(1).filter(i => !i.startsWith('most different') && !i.startsWith('the measured facts agree')).slice(0, 4)) lines.push(`       - ${i}`)
-    if (s.picture) lines.push(`       picture: ${s.picture}`)
+    if (s.picture) lines.push(`       picture: ${short(s.picture)}`)
   }
 }
 if (pageIssues.length) lines.push('', 'Whole page:', ...pageIssues.map(i => `  - ${i}`))
-if (zoomed) lines.push('', `Zoom: ${zoomed}`)
-lines.push('', `Report: ${join(outDir, 'report.json')}`)
+lines.push('', `Report: ${short(join(outDir, 'report.json'))}`)
 console.log(lines.filter(l => l !== null).join('\n'))

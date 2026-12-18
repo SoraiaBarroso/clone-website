@@ -3,7 +3,8 @@
 **Clone a website with your AI agent, then measure how close it is.**
 
 Website cloners guess from a screenshot. This skill builds the page from its real code,
-compares the build with the live page section by section, and fixes what differs.
+compares the build with the live page section by section, fixes what differs, then wires
+the menus, accordions and tabs until they work like the original.
 
 ```
 npx skills add SoraiaBarroso/clone-website
@@ -13,12 +14,15 @@ npx skills add SoraiaBarroso/clone-website
 - Paste a URL: "Clone https://example.com in this Next.js project"
 - The page is captured with the [MiroMiro API](https://miromiro.app/api) in a real browser:
   every section as React, Vue, Tailwind or HTML, with its breakpoints and hover states
-- The files come with it: images, videos, fonts, every icon as an SVG file, Lottie
-  animations, the favicon, and the site's design as a DESIGN.md
-- The build is measured against the live page at desktop and phone width, and the agent
-  fixes the sections under the mark
-- 90% to 100% match on the first pass on the five pages below, before the agent fixes
-  anything
+- The files come with it: images, videos, audio, fonts, every icon as an SVG file, Lottie
+  animations, the favicon, the design tokens and the site's design as a DESIGN.md
+- Loop one, the look: the build is measured against the live page at desktop and phone
+  width, and the agent fixes the sections under the mark
+- Loop two, the behavior: the live page's menus, tabs and accordions are opened and
+  recorded (their text, their links, a picture of each one open), and the agent wires
+  the build until each one opens the same way
+- Measured on 24 well-known homepages: 9 start at 90% or above on the first pass, 16 at
+  80% or above, before the agent fixes anything. Every result is below, the low ones too
 - Free and open source. A free API key runs it
 
 ![The live homepage of miromiro.app next to the build the skill made of it](docs/live-vs-build.jpg)
@@ -32,8 +36,10 @@ you:    Clone https://example.com/pricing in this Next.js project.
 agent:  captures the page         15 sections as code, the design file, 53 images and
                                    fonts, 12 SVG icons, a picture of the live page
         builds it in your project  one component per section, assets served locally
-        measures it                97% match at 1440 px, 14 of 15 sections over 90
+        measures it                100% match at 1440 px, 15 of 15 sections over 90
         fixes the low ones         worst section first, measuring after each change
+        wires what it does         dropdowns, phone menu, accordion, tabs, checked
+                                   against what the live page showed when opened
         reports                    the numbers, what is left, what it cost
 ```
 
@@ -47,8 +53,11 @@ flowchart LR
     D --> E{Every section<br>at 90 or above?}
     E -- no --> F[Fix the worst section]
     F --> D
-    E -- yes --> G[Check behavior<br>hover, click, scroll]
-    G --> H[Report the numbers]
+    E -- yes --> G[Check behavior<br>menus, tabs, accordions,<br>hover, scroll]
+    G --> I{Every working part<br>opens like the original?}
+    I -- no --> J[Wire one:<br>links and picture<br>from the live page]
+    J --> G
+    I -- yes --> H[Report the numbers]
 ```
 
 For every section under the mark, the agent gets a line that says what is off and a
@@ -95,10 +104,17 @@ This skill removes the guessing:
    load, 40 px of extra height, a line of text that is gone or transparent) and writes a
    side-by-side picture with the differing pixels marked. The agent fixes the worst
    section and measures again.
-3. **Behavior checked too.** A second script hovers the buttons, clicks the accordions
-   and tabs, and scrolls both pages, then lists what the live page does that the build
-   does not: "5 elements fade in on scroll, 0 in the build", "clicking the accordion does
-   nothing". The agent wires what the page needs and runs it again.
+3. **Behavior is a loop too.** A second script opens every menu, tab and accordion item
+   of the live page, at desktop width and behind the phone menu button, and keeps what
+   each one showed: the text, a menu's links with their addresses, and a picture of it
+   open. Then it tries the same on the build and lists what does not open: "4 of 4 menus
+   do not open as on the live page: Features (on hover, the live page shows 17 links)".
+   The agent builds each one from that record and runs the check again until the list is
+   empty. A flag that flips while nothing appears does not pass: a menu has to show its
+   links, an accordion has to get taller.
+4. **The agent does what only an agent can.** The API reads, the scripts measure, and the
+   agent places the code, finds the cause of each difference, writes the scripts the
+   capture cannot carry, and turns sections into your own components when you want that.
 
 ### What comes with the code
 
@@ -107,39 +123,68 @@ One capture writes all of this to a folder in your project:
 | | |
 |---|---|
 | Sections | One file per section, in page order, as HTML + CSS, React, Vue or Tailwind |
-| Images, videos, fonts | Local copies of every file the code uses, and the `@font-face` rules |
+| Images, videos, audio, fonts | Local copies of every file the code uses, and the `@font-face` rules |
 | Icons and logos | Each SVG of the page as its own `.svg` file |
 | Lottie animations | The animation files the page plays, ready for a Lottie player |
 | Page head | The favicon and the social preview image |
 | Design | A DESIGN.md with the site's colors, type scale, spacing and components |
+| Design tokens (on request) | Every color, size, space, radius, shadow and breakpoint as CSS variables or a Tailwind theme |
 | Reference | The whole page as one HTML file, and a full-height picture of the live page |
 
 ### Measured, not promised
 
-Five public pages on 2026-12-17. Each one captured as HTML through the API, assembled by
-the skill's own script with no hand edits, and compared with the live page. This is the
-first pass: where the agent starts, before it fixes anything.
+Measured on 2026-12-18. Each page captured as HTML through the API, assembled by the
+skill's own script with no hand edits, and compared with the live page. This is the first
+pass: where the agent starts, before it fixes anything.
 
-| Page | Sections | Desktop, 1440 px | Phone, 390 px | Behavior checks |
+Five pages in detail:
+
+| Page | Sections | Desktop, 1440 px | Phone, 390 px | Left to wire |
 |---|---|---|---|---|
-| vuejs.org | 5 | 100%, 5 of 5 at 90+ | 100%, 5 of 5 | 11 of 12 |
-| astro.build | 11 | 98%, 9 of 11 | 96%, 9 of 11 | 33 of 38 |
-| miromiro.app | 15 | 97%, 14 of 15 | 94%, 14 of 15 | 44 of 60 |
-| getbootstrap.com | 3 | 95%, 2 of 3 | 91%, 2 of 3 | 16 of 19 |
-| pocketui.app | 12 | 90%, 8 of 10 | 85%, 7 of 11 | 51 of 56 |
+| miromiro.app | 15 | 100%, 15 of 15 at 90+ | 99%, 14 of 14 | 3 parts |
+| vuejs.org | 5 | 100%, 5 of 5 | 100%, 5 of 5 | 2 parts |
+| astro.build | 11 | 98%, 9 of 11 | 96%, 9 of 11 | 4 parts |
+| getbootstrap.com | 3 | 92%, 2 of 3 | 85%, 1 of 3 | 2 parts |
+| pocketui.app | 12 | 90%, 8 of 10 | 83%, 6 of 11 | 2 parts |
 
 - The match is 60% where things sit and 40% how the pixels look, per section, weighted by
   section height. The pass mark is 90.
-- Behavior checks are hovers, clicks, scroll effects and looping animations that agree
-  with the live page before the agent wires any script.
+- Left to wire are the menus, tabs and accordions the live page opens with a script. The
+  report hands each one to the agent with what it showed on the live page.
 - On pocketui.app two sections play a product demo (one at phone width). A section that a
   script keeps moving is set aside and compared by eye, so its figures are over the
   sections that hold still. Its weak section is a pricing table over the API's size limit
   for one section.
-- The same miromiro.app page captured as React and placed untouched in a React +
-  Tailwind 4 project measured 92% (11 of 15) at 1440 px.
+- The phone figure of getbootstrap.com moves with the ad the live page shows that day.
 - One run takes 2 to 7 minutes: capture, pictures at two widths, both comparisons and the
   behavior check.
+
+24 well-known homepages, same day, same method, nothing left out:
+
+| Page | Desktop | Phone | | Page | Desktop | Phone |
+|---|---|---|---|---|---|---|
+| lemonsqueezy.com | 97% | 94% | | railway.com | 86% | 68% |
+| shopify.com | 96% | 47% | | raycast.com | 86% | 66% |
+| resend.com | 96% | 88% | | mintlify.com | 86% | 61% |
+| react.dev | 94% | 94% | | cal.com | 85% | 55% |
+| supabase.com | 94% | 93% | | dub.co | 81% | 69% |
+| linear.app | 94% | 91% | | tailwindcss.com | 79% | 76% |
+| nextjs.org | 94% | 89% | | clerk.com | 69% | 73% |
+| neon.com | 92% | 90% | | framer.com | 67% | 39% |
+| figma.com | 92% | 62% | | laravel.com | 67% | 57% |
+| vercel.com | 88% | 83% | | stripe.com | 63% | 28% |
+| webflow.com | 88% | 71% | | posthog.com | 32% | 46% |
+| | | | | svelte.dev | 30% | 19% |
+| | | | | notion.com | 17% | 20% |
+
+Desktop: 9 of 24 at 90% or above, 16 at 80% or above, the middle result is 86%. Phone
+width starts lower: the middle result is 69%.
+
+The low ones, and why: framer.com has a section that pins while you scroll. stripe.com
+was shown to our machine in another language than the API read, so the two pages do not
+hold the same text. posthog.com is one desktop-like app, not a page of sections. On
+svelte.dev the whole page sits in one window-height section. notion.com showed our
+machine another version of the page than the API read.
 
 Five pages are not a benchmark. Pages with canvas scenes, heavy scripted motion or unusual
 layouts start lower, and the report shows exactly where.
@@ -192,9 +237,10 @@ node clone.mjs https://example.com --out site
 
 ```
 Summary
-  1440 px: 97% match, 14 of 15 sections at or above 90
-  390 px: 94% match, 14 of 15 sections at or above 90
-  behavior: 44 of 60 checks match the live page
+  1440 px: 100% match, 15 of 15 sections at or above 90
+  390 px: 99% match, 14 of 14 sections at or above 90
+  working parts (accordions, tabs, menus, forms): 0 of 3 work as on the live page  <- wire the rest
+  effects (scroll-in, loops, hover): 39 of 54 match (optional)
 ```
 
 ## What a run costs
@@ -206,7 +252,8 @@ In MiroMiro credits, per page:
 | Whole page as code (paid plans and credit packs) | 30 |
 | One section at a time (works on a free key) | 10 per section |
 | DESIGN.md, fonts, image list and live-page picture (optional) | 20 + 5 + 6 |
-| SVG files, videos and Lottie animations (optional) | 5 |
+| SVG files, videos, audio and Lottie animations (optional) | 6 |
+| Design tokens as CSS variables or a Tailwind theme (`--tokens`, on request) | 10 |
 | Listing a site's pages | 0 |
 
 The same page in the same format within a day is not charged twice. On a free key the
@@ -219,6 +266,7 @@ machine and cost nothing.
 skills/clone-website/
   SKILL.md                      the steps the agent follows
   references/build.md           building in a framework project
+  references/behavior.md        wiring menus, tabs, accordions; how each is checked
   references/reading-the-report.md   the score, and differences that are not defects
   references/api.md             the API calls, costs and errors
   references/scripts.md         every script and its options
@@ -230,7 +278,7 @@ skills/clone-website/
   scripts/localize.mjs          point the build at local copies of the assets
   scripts/shoot.mjs             full-height picture + where each section sits
   scripts/score.mjs             live vs build, section by section, with pictures
-  scripts/behavior.mjs          what the page does: scroll, hover, click, loops
+  scripts/behavior.mjs          what the page does, and what each menu and tab shows open
 ```
 
 The steps also run one at a time:
@@ -261,20 +309,24 @@ the agent how.
 picture to imitate. This gives it the page's code, then checks the result with a
 measurement instead of the model's own opinion.
 
-**Does it copy the JavaScript?** No. You get markup, styles and files. Menus, tabs,
-carousels and forms are wired by the agent in your framework, and the behavior check
-lists which ones the page needs.
+**Does it copy the JavaScript?** No. You get markup, styles and files. The agent writes
+the menus, tabs and accordions in your framework from a record of what the live page
+showed when each was opened, and a check tells it when they work. Carousels and forms
+it wires too; those are counted, and trying them is up to you.
 
 **Can I clone any site?** Sites behind a login and sites that refuse automated browsers
 cannot be captured. For a site you do not own, see the last section.
 
 ## What it does not do
 
-- **Behavior for free.** You get markup and styles, with hover and focus states. Menus,
-  tabs, carousels and forms are wired by the agent afterwards, in your framework; the
-  behavior check tells it which ones.
+- **The site's own scripts.** You get markup and styles, with hover and focus states. The
+  agent writes menus, tabs, accordions, carousels and forms again in your framework. How
+  an open menu looks is compared by eye with a picture of the live one; no score covers
+  it.
 - **Pages behind a login**, and sites that refuse automated browsers.
-- **Canvas and WebGL scenes**: they are not code and not files.
+- **Canvas and WebGL scenes**: they are not code and not files. The skill keeps a still
+  of each one, as your browser drew it, and puts it in the scene's place. The motion is
+  not rebuilt.
 - **Animations in motion.** Looping CSS animations come along; entrance and scroll effects
   arrive in their final, visible state. Lottie animations come as files to play.
 - **Pixel-identical output.** The score tells you how close a section is; it does not

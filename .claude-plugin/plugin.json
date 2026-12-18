@@ -1,7 +1,7 @@
 {
   "name": "clone-website",
-  "version": "0.3.0",
-  "description": "Clone a live web page into your own stack from its real code, then measure the build against the live page, section by section, and fix what differs. Uses the MiroMiro API.",
+  "version": "0.4.0",
+  "description": "Clone a live web page into your own stack from its real code, then measure the build against the live page, section by section, fix what differs and wire its menus, accordions and tabs. Uses the MiroMiro API.",
   "author": {
     "name": "MiroMiro",
     "url": "https://miromiro.app"

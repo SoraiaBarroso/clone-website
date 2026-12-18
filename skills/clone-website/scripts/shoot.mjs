@@ -16,7 +16,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { fail, launchBrowser, parseArgs } from './lib.mjs'
+import { fail, launchBrowser, parseArgs, short, pageLocale, noScrollbarRoom } from './lib.mjs'
 
 const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'no-watch'])
 if (flags.help || !rest[0] || !flags.out) fail('Usage: node shoot.mjs <url | file.html> --out <path without extension> [--width 1440] [--sections <page.json>] [--wait <ms>]', flags.help ? 0 : 1)
@@ -36,7 +36,8 @@ const browser = await launchBrowser()
 const failedRequests = []
 const consoleErrors = []
 try {
-  const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, reducedMotion: 'reduce' })
+  const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, reducedMotion: 'reduce', ...pageLocale(flags) })
+  await noScrollbarRoom(context)
   const page = await context.newPage()
   // Aborted requests are the page's own doing (a video it stopped loading, a call it cancelled), not a broken address.
   page.on('requestfailed', r => { if (failedRequests.length < 20 && !/^data:/.test(r.url()) && !/ERR_ABORTED/.test(r.failure()?.errorText || '')) failedRequests.push({ url: r.url().slice(0, 200), error: r.failure()?.errorText || 'failed' }) })
@@ -78,6 +79,21 @@ try {
     for (const v of document.querySelectorAll('video')) { try { v.pause(); v.currentTime = 0 } catch {} }
   })
   if (Number(flags.wait) > 0) await page.waitForTimeout(Math.min(15000, Number(flags.wait)))
+  // A cookie banner is drawn over the page for a first-time visitor only: no
+  // section holds it, and it would sit over one of them in the picture. The
+  // known consent managers' own containers are hidden, nothing is clicked.
+  const banners = await page.evaluate(() => {
+    const known = '#onetrust-consent-sdk, #CybotCookiebotDialog, #CybotCookiebotDialogBodyUnderlay, .osano-cm-window, #didomi-host, #usercentrics-root, #usercentrics-cmp-ui, .cky-consent-container, .cky-overlay, #termly-code-snippet-support, #iubenda-cs-banner, .klaro, #truste-consent-track, #hs-eu-cookie-confirmation, #cookie-law-info-bar, .cc-window, #cookiescript_injected, #axeptio_overlay, .fc-consent-root, #sp-cc, [id^="sp_message_container"], #cookie-banner, #cookie-consent, #cookieConsent, [aria-label="cookieconsent" i], [data-testid="cookie-banner"]'
+    let hidden = 0
+    for (const el of document.querySelectorAll(known)) {
+      if (!el.getClientRects().length) continue
+      el.style.setProperty('display', 'none', 'important')
+      hidden++
+    }
+    // A consent manager that locked scrolling while it was open.
+    if (hidden) for (const el of [document.documentElement, document.body]) if (getComputedStyle(el).overflowY === 'hidden') el.style.setProperty('overflow-y', 'visible', 'important')
+    return hidden
+  }).catch(() => 0)
   await page.waitForTimeout(250)
 
   // A full-height capture makes the browser treat the whole page as in view,
@@ -169,6 +185,10 @@ try {
       // is fully transparent. On a build that is usually a state the capture
       // caught mid-animation (a word that rotates, a block waiting to fade in).
       const unseen = []
+      // How each line of text is set: its size and line height. A line height
+      // the sections inherit from the page shows here and nowhere else.
+      const type = []
+      const typed = new Set()
       const faded = new Map()
       const isFaded = (el) => {
         if (!el || el === document.documentElement) return false
@@ -189,6 +209,8 @@ try {
           const r = host.getBoundingClientRect()
           // 1 px boxes are text kept for screen readers, hidden on purpose
           if (r.width < 3 || r.height < 3) continue
+          const key = line.slice(0, 50).toLowerCase()
+          if (type.length < 80 && !typed.has(key)) { typed.add(key); type.push({ t: line.slice(0, 50), s: cs.fontSize, l: cs.lineHeight }) }
           if (isFaded(host) && !unseen.includes(line.slice(0, 200))) unseen.push(line.slice(0, 200))
         }
       }
@@ -209,7 +231,11 @@ try {
         const h = el.matches('h1,h2,h3') ? el : el.querySelector('h1,h2,h3')
         if (!h) continue
         const cs = getComputedStyle(h)
-        heading = { text: clean(h.innerText).slice(0, 80), fontSize: cs.fontSize, fontWeight: cs.fontWeight, color: rgb(cs.color), family: cs.fontFamily.split(',')[0].replace(/["']/g, '').trim() }
+        // The drawn width of its words: two headings with the same words, size and
+        // font file can still differ by a text setting no picture names.
+        const words = document.createRange()
+        words.selectNodeContents(h)
+        heading = { text: clean(h.innerText).slice(0, 80), fontSize: cs.fontSize, fontWeight: cs.fontWeight, color: rgb(cs.color), family: cs.fontFamily.split(',')[0].replace(/["']/g, '').trim(), width: Math.round(words.getBoundingClientRect().width), letterSpacing: cs.letterSpacing, wordSpacing: cs.wordSpacing, variantNumeric: cs.fontVariantNumeric, featureSettings: cs.fontFeatureSettings }
         break
       }
       const label = g.label || heading?.text || lines[0] || ''
@@ -220,11 +246,43 @@ try {
         box: { x: Math.round(left), y: Math.round(top), w: Math.round(right - left), h: Math.round(bottom - top) },
         text: lines,
         unseen: unseen.length ? unseen : undefined,
+        type,
         images: { count: imgs.length, broken },
         videos: g.els.reduce((n, el) => n + el.querySelectorAll('video').length, 0),
         fonts: [...families].filter(Boolean),
         heading,
         background: rgb(getComputedStyle(g.els[0]).backgroundColor),
+        // The color an element above the section paints behind it: a dark page
+        // often keeps its color on a wrapper, not on <body>.
+        backdrop: (() => {
+          for (let p = g.els[0].parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+            const c = rgb(getComputedStyle(p).backgroundColor)
+            if (c !== 'transparent') return c
+          }
+        })(),
+        // The container above the section that its @container rules answer to, if any.
+        container: (() => {
+          for (let p = g.els[0].parentElement; p; p = p.parentElement) {
+            const cs = getComputedStyle(p)
+            if (cs.containerType && cs.containerType !== 'normal') return { type: cs.containerType, name: cs.containerName && cs.containerName !== 'none' ? cs.containerName : undefined, w: Math.round(p.getBoundingClientRect().width) }
+          }
+        })(),
+        // Absolutely placed parts that answer to something above the section.
+        // In a build that is the page itself, so they land at its top.
+        adrift: (() => {
+          const holds = (cs) => cs.position !== 'static' || cs.transform !== 'none' || cs.perspective !== 'none' || cs.filter !== 'none' || (cs.backdropFilter && cs.backdropFilter !== 'none') || (cs.containerType && cs.containerType !== 'normal') || /paint|layout|strict|content/.test(cs.contain || '') || /transform|perspective|filter/.test(cs.willChange || '')
+          let n = 0
+          for (const root of g.els) {
+            for (const el of [root, ...root.querySelectorAll('*')]) {
+              const cs = getComputedStyle(el)
+              if (cs.position !== 'absolute' || cs.display === 'none') continue
+              let p = el.parentElement
+              while (p && root.contains(p) && !holds(getComputedStyle(p))) p = p.parentElement
+              if (!p || !root.contains(p)) n++
+            }
+          }
+          return n || undefined
+        })(),
         hidden: g.els.every(el => Number(getComputedStyle(el).opacity) < 0.1 || getComputedStyle(el).visibility === 'hidden') || undefined
       }
     })
@@ -235,7 +293,24 @@ try {
       title: document.title,
       height: Math.max(doc.scrollHeight, document.body.scrollHeight),
       overflowX: doc.scrollWidth > innerWidth + 1 ? doc.scrollWidth - innerWidth : 0,
+      // Narrower than the window when the page draws its own scrollbar: what "centered" is measured against.
+      inner: doc.clientWidth,
       bodyBackground: rgb(getComputedStyle(document.body).backgroundColor),
+      // The text settings a section takes from what is around it: set once on
+      // <html> or <body> on the live page, and not part of any section's code.
+      inherits: (() => {
+        const first = groups.find(g => g.els.length)?.els[0]
+        const cs = getComputedStyle(first?.parentElement || document.body)
+        return { fontVariantNumeric: cs.fontVariantNumeric, fontFeatureSettings: cs.fontFeatureSettings, fontVariationSettings: cs.fontVariationSettings, fontKerning: cs.fontKerning, fontOpticalSizing: cs.fontOpticalSizing, textRendering: cs.textRendering, webkitFontSmoothing: cs.webkitFontSmoothing, letterSpacing: cs.letterSpacing, wordSpacing: cs.wordSpacing }
+      })(),
+      // The page head: no section holds it.
+      head: {
+        description: document.querySelector('meta[name="description"]')?.content || undefined,
+        lang: doc.lang || undefined,
+        themeColor: document.querySelector('meta[name="theme-color"]')?.content || undefined,
+        ogImage: document.querySelector('meta[property="og:image"]')?.content || undefined,
+        icons: [...document.querySelectorAll('link[rel~="icon"], link[rel="apple-touch-icon"]')].slice(0, 6).map(l => ({ rel: l.rel, href: l.href, sizes: l.getAttribute('sizes') || undefined, type: l.type || undefined }))
+      },
       // Families a font file was really loaded for. A family that is only named in CSS is not here.
       loadedFonts: [...new Set([...document.fonts].filter(f => f.status === 'loaded').map(f => f.family.replace(/["']/g, '').trim().toLowerCase()))]
     }
@@ -251,7 +326,8 @@ try {
   // (--sections), and --no-watch skips it.
   const moving = new Set()
   if (wanted && !flags['no-watch']) {
-    const watchContext = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1 })
+    const watchContext = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, ...pageLocale(flags) })
+    await noScrollbarRoom(watchContext)
     try {
       const watch = await watchContext.newPage()
       await watch.goto(target, { waitUntil: 'load', timeout: 45000 })
@@ -333,7 +409,10 @@ try {
     image: `${outBase}.png`,
     sectionsFrom: measured.how,
     title: measured.title,
+    head: measured.head,
+    inherits: measured.inherits,
     overflowX: measured.overflowX,
+    inner: measured.inner && measured.inner !== width ? measured.inner : undefined,
     bodyBackground: measured.bodyBackground,
     loadedFonts: measured.loadedFonts,
     failedRequests,
@@ -344,9 +423,10 @@ try {
 
   const out = [
     `Shot ${target}`,
-    `  ${width} x ${height} px  ->  ${outBase}.png`,
+    `  ${width} x ${height} px  ->  ${short(outBase)}.png`,
     `  sections: ${found}${measured.sections.length !== found ? ` of ${measured.sections.length}` : ''} located (${measured.how})`,
     measured.overflowX ? `  the page is ${measured.overflowX} px wider than the window (sideways scroll)` : null,
+    banners ? `  ${banners} cookie banner ${banners === 1 ? 'part' : 'parts'} hidden for the picture (no section holds it)` : null,
     failedRequests.length ? `  ${failedRequests.length} requests failed, first: ${failedRequests[0].url} (${failedRequests[0].error})` : null,
     consoleErrors.length ? `  ${consoleErrors.length} script errors, first: ${consoleErrors[0]}` : null,
     measured.height > MAX_HEIGHT ? `  the page is ${measured.height} px tall; the picture stops at ${MAX_HEIGHT}` : null,

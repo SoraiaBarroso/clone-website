@@ -35,6 +35,9 @@ Under each failing section, from the facts both shots recorded:
 - *taller / shorter than live*: spacing, a wrapped line, a collapsed or expanded block.
 - *width ... a page container is missing or different*: the section's left edge or width
   is not the live one.
+- *every section from the third on is 100 to 200 px shorter at 1440 px, and right at
+  390 px*: not a line of the report, a pattern in the table. The sections' `@container`
+  rules have no container to answer to: see "The query container" in `build.md`.
 - *text lines not in the build*: quoted. Content was dropped or changed.
 - *cannot be seen: N text lines are in the build but fully transparent*: quoted. The text
   is in the markup and takes its space, but it or an element around it has opacity 0, and
@@ -56,7 +59,8 @@ in magenta. Magenta on all the text means the text moved or renders in another f
 Magenta blocks mean something is missing, extra, or in another color. The three panels
 share about 1,600 px, so a wide section is shown at roughly a third of its size.
 `--zoom <order>` adds `NN-name.zoom.png`: the 400 px of that section that differ most, at
-full size, live above build above the difference. Pictures from earlier runs are deleted
+full size, live above build above the difference. A failing section under 320 px tall
+and the worst failing section get one without asking. Pictures from earlier runs are deleted
 on every run, so a picture in the folder is always from the last measurement.
 
 **A few pixels of drift.** Sections are compared top aligned. If something near the top
@@ -76,6 +80,18 @@ What no single section's score shows:
   fallback font. Sizes and positions can still agree; the text will not.
 - *space between sections A and B*: the gap between two sections belongs to the page, not
   to either section, so it is not part of any strip. Set it on the wrapper of B.
+- *the live page sets font-variant-numeric (or font smoothing, letter spacing, font
+  features) on its root*: text settings that sections inherit from the page, so no
+  section's own code carries them. The build scripts put them on every section wrapper
+  (`.mm-wrap`); in a project that drops the wrappers, set them on the page root. A
+  heading whose words are the same size and a few px wider or narrower is this.
+- Under a section: *N of M text lines have another line height* (or *font size*), with
+  the values on both sides. The same words are set differently. When it is most lines
+  of a section, the section root carries a fixed line height where the live page
+  inherits a factor: set `line-height: 1.5` (the live value divided by the font size)
+  on the section root in `css/fixes.css`.
+- *the picture stops at 16000 px*: a section past the end of the picture is marked
+  `~ cut off, not judged` and left out of the figure. Look at it yourself.
 - *page height*: the sum of everything above.
 
 ## Differences that are not defects
@@ -94,10 +110,14 @@ reason in your report and move on:
   few seconds) is not flagged: the picture tells you.
 - **Video and canvas.** Videos are stopped on their first frame on both sides, so a video
   that loads compares like an image. A canvas or WebGL scene is not in the capture at
-  all.
+  all: the build shows the still that `measure.mjs live` saved of it, so that part
+  compares like an image when the scene was at rest and differs when it moves.
+- **Cookie banners.** A known consent manager's banner is hidden in both pictures (the
+  shot prints how many parts it hid). No section holds it, so it is not part of the
+  build either.
 - **Content that changes.** Countdown timers, dates, "3 seats left", prices by region,
   A/B tests, personalized greetings.
-- **Things only the live page has.** Cookie banners, chat widgets, promo bars, consent
+- **Things only the live page has.** Chat widgets, promo bars, cookie banners of a kind the shot does not know, consent
   walls. They are not part of any section but can cover one in the picture.
 - **Pages taller than 16,000 px.** The picture stops there; sections below it are not
   compared. Phone-width shots of long pages hit this.

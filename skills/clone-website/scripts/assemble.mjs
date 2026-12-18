@@ -10,16 +10,24 @@
 //
 // A section comes back without the page container it sat in, so by itself it
 // would span the whole window. When the live page has been shot first
-// (<capture>/shots/live-1440, and live-390 for the side padding), each section
-// that sits centered and narrower than the window gets a container of the
-// width measured there. It then shoots its own output once per width and
-// sets the space between sections to the live page's (--no-tune skips that).
-import { readFile, writeFile, mkdir, cp } from 'node:fs/promises'
+// (<capture>/shots/live-1440, and live-390 for the side padding), it shoots
+// its own output and compares the two: a section that already sits where the
+// live one does brought its own container and is left alone, the others get
+// the box measured on the live page. It shoots again and sets the space
+// between sections to the live page's (--no-tune skips both and places every
+// narrower section from the live boxes alone).
+//
+// Three more things a section loses when it leaves its page, put back here:
+// its stylesheet is limited to its own wrapper (two sections can use one class
+// name for different things), a wrapper stands in for the container its
+// @container rules were measured against, and what the live page cut off at
+// the window's edge is cut off again.
+import { readFile, writeFile, mkdir, cp, copyFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { fail, parseArgs, rewriteAssets } from './lib.mjs'
+import { fail, inheritedTextRule, parseArgs, rewriteAssets, scopeCss, short } from './lib.mjs'
 
 const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'no-tune'])
 if (flags.help || !rest[0] || !flags.out) fail('Usage: node assemble.mjs <capture folder> --out <site folder> [--title "..."]', flags.help ? 0 : 1)
@@ -48,24 +56,95 @@ const shot = async (name) => {
   const found = (j.sections || []).filter(x => x.found && !x.hidden).sort((a, b) => a.order - b.order)
   const gaps = new Map()
   for (let i = 1; i < found.length; i++) if (found[i].order === found[i - 1].order + 1) gaps.set(found[i].order, found[i].box.y - (found[i - 1].box.y + found[i - 1].box.h))
-  return { width: j.width, byOrder: new Map(found.map(x => [x.order, x.box])), gaps }
+  return { width: j.width, inner: j.inner || j.width, byOrder: new Map(found.map(x => [x.order, x.box])), adrift: new Set(found.filter(x => x.adrift).map(x => x.order)), gaps, overflowX: j.overflowX || 0 }
 }
 const wide = await shot('live-1440')
 const phone = await shot('live-390')
+// The whole record of the live shot: the page head and the text settings every section inherits.
+const liveShot = existsSync(join(capture, 'shots', 'live-1440.json')) ? JSON.parse(await readFile(join(capture, 'shots', 'live-1440.json'), 'utf8')) : null
+const inherited = inheritedTextRule('.mm-wrap', liveShot?.inherits)
+// The color behind each section on the live page: its own page background, or
+// one a wrapper above the sections painted. The one behind most of the page
+// becomes the build's page background, the others go on their wrappers.
+const liveBody = liveShot?.bodyBackground && liveShot.bodyBackground !== 'transparent' ? liveShot.bodyBackground : null
+const behind = new Map()
+const share = new Map()
+for (const x of liveShot?.sections || []) {
+  if (!x.found || x.hidden) continue
+  const color = x.backdrop || liveBody
+  if (!color) continue
+  behind.set(x.order, color)
+  share.set(color, (share.get(color) || 0) + (x.box?.h || 0))
+}
+const pageColor = [...share].sort((a, b) => b[1] - a[1])[0]?.[0] || null
+if (pageColor && pageColor !== liveBody) bodyStyle = `${bodyStyle.replace(/;?\s*background(-color)?:[^;]*/g, '')};background:${pageColor}`
+let backed = 0
 let contained = 0
 let spaced = 0
+let queried = 0
+let clipped = false
 const pageRules = []
 const phoneRules = []
-function wrapperRules (order) {
+function wrapperRules (order, css) {
   const cls = `.mm-wrap-${order}`
-  const box = wide?.byOrder.get(order)
-  // A section that sits centered and narrower than the window was inside a container.
-  if (box && wide.width - box.w > 16 && Math.abs(box.x - (wide.width - box.w) / 2) <= 4) {
-    const small = phone?.byOrder.get(order)
-    const pad = small && small.x > 0 && small.x <= 64 && Math.abs(small.x * 2 + small.w - phone.width) <= 4 ? small.x : 0
-    contained++
-    pageRules.push(`${cls}{max-width:${box.w + pad * 2}px;margin-inline:auto;${pad ? `padding-inline:${pad}px;` : ''}box-sizing:border-box}`)
+  // @container rules answer to a container above the section on the live page.
+  // Without one they never apply, so the wrapper becomes that container.
+  const above = liveShot?.sections?.find(x => x.order === order)?.container
+  if (above && /@container\b/.test(css || '')) {
+    queried++
+    pageRules.push(`${cls}{container-type:inline-size${above.name ? `;container-name:${above.name}` : ''}}`)
   }
+  if (pageColor && behind.has(order) && behind.get(order) !== pageColor) { backed++; pageRules.push(`${cls}{background-color:${behind.get(order)}}`) }
+}
+
+// Where a section sits across the window. Some sections bring their own
+// container (a max-width and auto margins on the root) and some sat in the
+// page's. Only this build can tell which: a section whose box here already
+// equals the live one is left alone, the others get the live box. `big` and
+// `small` are this build's own shots; without them (--no-tune) every section
+// narrower than the window is taken to have sat in a container.
+function placement (order, big, small) {
+  const cls = `.mm-wrap-${order}`
+  const live = wide?.byOrder.get(order)
+  if (!live) return false
+  const near = (a, b, by) => a && b && Math.abs(a.x - b.x) <= by && Math.abs(a.w - b.w) <= by
+  const livePhone = phone?.byOrder.get(order)
+  // Side padding on a phone: the live section stops short of both edges by the same small amount.
+  const padded = livePhone && livePhone.x > 0 && livePhone.x <= 64 && Math.abs(livePhone.x * 2 + livePhone.w - phone.inner) <= 4
+  const pad = padded && !near(small?.byOrder.get(order), livePhone, 2) ? livePhone.x : 0
+  const narrower = wide.inner - live.w > 16 && !near(big?.byOrder.get(order), live, 4)
+  if (narrower) {
+    const outer = live.w + pad * 2
+    const left = Math.max(0, live.x - pad)
+    const spare = wide.inner - outer
+    // Centered: auto margins. Off center (a page with a side column, or its own scrollbar): the spare room is shared in the measured proportion.
+    const centered = Math.abs(left - spare / 2) <= 2
+    const share = spare > 0 ? Math.min(1, left / spare).toFixed(3) : '0.5'
+    contained++
+    pageRules.push(`${cls}{max-width:${outer}px;${centered ? 'margin-inline:auto' : `margin-left:calc((100% - min(100%, ${outer}px)) * ${share})`};${pad ? `padding-inline:${pad}px;` : ''}box-sizing:border-box}`)
+    return true
+  }
+  if (pad) { phoneRules.push(`${cls}{padding-inline:${pad}px;box-sizing:border-box}`); return true }
+  return false
+}
+
+// A still of each canvas scene, taken from the live page (behavior.mjs): the
+// script that drew it does not come with the code, so the picture stands in.
+const stills = existsSync(join(capture, 'shots', 'live-behavior.json')) ? (JSON.parse(await readFile(join(capture, 'shots', 'live-behavior.json'), 'utf8')).canvases || []) : []
+let stood = 0
+let anchored = 0
+const loose = []
+const standIn = async (code, order) => {
+  for (const c of stills.filter(x => x.order === order && x.picture && existsSync(x.picture))) {
+    const name = `canvas-${order}-${c.index}.png`
+    await mkdir(join(out, 'assets'), { recursive: true })
+    await copyFile(c.picture, join(out, 'assets', name))
+    let n = 0
+    let done = false
+    code = code.replace(/<canvas(?=[\s>])/g, (m) => (++n === c.index ? (done = true, `<canvas data-mm-still="${order}-${c.index}"`) : m))
+    if (done) { stood++; pageRules.push(`canvas[data-mm-still="${order}-${c.index}"]{background:url(../assets/${name}) center / 100% 100% no-repeat}`) } else loose.push(`assets/${name} (section ${order}, ${c.w} x ${c.h} px)`)
+  }
+  return code
 }
 
 const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;')
@@ -75,33 +154,65 @@ for (const s of page.sections) {
   const name = s.files.code.split('/').pop().replace(/\.html$/, '')
   let code = await readFile(join(capture, s.files.code), 'utf8')
   if (!page.assets?.base) code = rewriteAssets(code, map, 'assets/').text
+  let css = ''
   if (s.files.css) {
-    let css = await readFile(join(capture, s.files.css), 'utf8')
+    css = await readFile(join(capture, s.files.css), 'utf8')
     if (!page.assets?.base) css = rewriteAssets(css, map, '../assets/').text
-    await writeFile(join(out, 'css', `${name}.css`), css)
+    await writeFile(join(out, 'css', `${name}.css`), scopeCss(css, `.mm-wrap-${s.order}`))
     links.push(`  <link rel="stylesheet" href="css/${name}.css">`)
   }
   // The marker goes on the section's own root, so its measured box is the section's, not the wrapper's.
   const rooted = /^\s*<[a-zA-Z][\w-]*(?=[\s>])/.test(code)
   if (rooted) code = code.replace(/^(\s*<[a-zA-Z][\w-]*)/, `$1 data-mm-section="${s.order}"`)
-  wrapperRules(s.order)
+  wrapperRules(s.order, css)
+  if (flags['no-tune']) placement(s.order, null, null)
+  code = await standIn(code, s.order)
   blocks.push(`<!-- ${String(s.order).padStart(2, '0')} ${esc(s.label)} -->\n<div class="mm-wrap mm-wrap-${s.order}"${rooted ? '' : ` data-mm-section="${s.order}"`}>\n${code}\n</div>`)
 }
 // Measured on the live page at 1440 px and, below 700 px, at 390 px.
-const writePageCss = () => writeFile(join(out, 'css', 'page.css'), `.mm-wrap{display:flow-root}\n${pageRules.join('\n')}\n${phoneRules.length ? `@media (max-width:700px){\n${phoneRules.join('\n')}\n}\n` : ''}`)
+const writePageCss = () => writeFile(join(out, 'css', 'page.css'), `.mm-wrap{display:flow-root}\n${inherited ? inherited + '\n' : ''}${pageRules.join('\n')}\n${phoneRules.length ? `@media (max-width:700px){\n${phoneRules.join('\n')}\n}\n` : ''}`)
 await writePageCss()
 links.push('  <link rel="stylesheet" href="css/page.css">')
+// Your own changes go in these two files. They load last, and running this
+// script again rewrites index.html and the section stylesheets but not them.
+await mkdir(join(out, 'js'), { recursive: true })
+if (!existsSync(join(out, 'css', 'fixes.css'))) await writeFile(join(out, 'css', 'fixes.css'), '/* Fixes to the captured styles, and the open states of what you wire. Kept when assemble.mjs runs again. */\n')
+if (!existsSync(join(out, 'js', 'site.js'))) await writeFile(join(out, 'js', 'site.js'), '// Behavior you wire: menus, accordions, tabs, forms. Kept when assemble.mjs runs again.\n')
+links.push('  <link rel="stylesheet" href="css/fixes.css">')
 const host = new URL(page.url).hostname.replace(/^www\./, '')
+// The page head, from the live page: title, description, language, icon, social image.
+const head = liveShot?.head || {}
+const mediaIndex = existsSync(join(capture, 'media', 'media.json')) ? JSON.parse(await readFile(join(capture, 'media', 'media.json'), 'utf8')) : null
+const localOf = async (url) => {
+  if (!url) return null
+  if (map[url]) return `assets/${map[url]}`
+  const hit = (mediaIndex?.images || []).find(i => i.url === url && i.file)
+  if (!hit) return null
+  const name = basename(hit.file)
+  await mkdir(join(out, 'assets'), { recursive: true })
+  await copyFile(join(capture, hit.file), join(out, 'assets', name)).catch(() => {})
+  return `assets/${name}`
+}
+const headTags = []
+if (head.description) headTags.push(`  <meta name="description" content="${esc(head.description)}">`)
+if (head.themeColor) headTags.push(`  <meta name="theme-color" content="${esc(head.themeColor)}">`)
+for (const icon of head.icons || []) {
+  const file = await localOf(icon.href)
+  if (file) headTags.push(`  <link rel="${esc(icon.rel)}" href="${file}"${icon.sizes ? ` sizes="${esc(icon.sizes)}"` : ''}${icon.type ? ` type="${esc(icon.type)}"` : ''}>`)
+}
+const social = await localOf(head.ogImage)
+if (social) headTags.push(`  <meta property="og:image" content="${social}">`)
 const html = `<!doctype html>
-<html lang="en">
+<html lang="${esc(head.lang || 'en')}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${esc(typeof flags.title === 'string' ? flags.title : host)}</title>
-${links.join('\n')}
+  <title>${esc(typeof flags.title === 'string' ? flags.title : liveShot?.title || host)}</title>
+${[...headTags, ...links].join('\n')}
 </head>
 <body style="${esc(bodyStyle)}">
 ${blocks.join('\n\n')}
+<script src="js/site.js" defer></script>
 </body>
 </html>
 `
@@ -119,8 +230,26 @@ if (wide && !flags['no-tune']) {
     return shot(`build-${w}`)
   }
   try {
-    const big = await measure(1440)
-    const small = phone ? await measure(390) : null
+    let big = await measure(1440)
+    let small = phone ? await measure(390) : null
+    // A carousel or a wide picture that the live page cuts off at the window's edge.
+    if ((big.overflowX && !wide.overflowX) || (small?.overflowX && !phone.overflowX)) { clipped = true; pageRules.unshift('html,body{overflow-x:clip}') }
+    // Containers first: they change heights, and so the gaps measured after them.
+    let moved = 0
+    for (const s of page.sections) if (placement(s.order, big, small)) moved++
+    // An absolutely placed part whose anchor sat above the section on the live
+    // page: here it would answer to the page and land at its top. Only those
+    // wrappers become the anchor, the others stay as the live page had them.
+    for (const s of page.sections) {
+      if (!big.adrift.has(s.order) && !small?.adrift.has(s.order)) continue
+      anchored++; moved++
+      pageRules.push(`.mm-wrap-${s.order}{position:relative}`)
+    }
+    if (moved || clipped) {
+      await writePageCss()
+      big = await measure(1440)
+      small = phone ? await measure(390) : null
+    }
     for (const [order, liveGap] of wide.gaps) {
       const d = liveGap - (big.gaps.get(order) ?? liveGap)
       const dSmall = small && phone.gaps.has(order) ? phone.gaps.get(order) - (small.gaps.get(order) ?? phone.gaps.get(order)) : null
@@ -128,9 +257,9 @@ if (wide && !flags['no-tune']) {
       if (dSmall !== null && Math.abs(dSmall - (Math.abs(d) > 4 ? d : 0)) > 4) phoneRules.push(`.mm-wrap-${order}{margin-top:${dSmall}px}`)
     }
     await writePageCss()
-    tuned = `${spaced} gaps between sections set to the live page's`
+    tuned = `${spaced} gaps between sections set to the live page's${clipped ? '; sideways overflow cut off at the window, as on the live page' : ''}`
   } catch (e) {
     tuned = `space between sections not checked (${String(e?.stderr || e?.message || e).split('\n').find(Boolean)?.slice(0, 120)})`
   }
 }
-console.log(`Assembled ${page.sections.length} sections  ->  ${join(out, 'index.html')}\n  ${links.length} stylesheets in css/, ${Object.keys(map).length} asset files in assets/\n  ${wide ? `${contained} sections given the container width measured on the live page${tuned ? `; ${tuned}` : ''} (css/page.css)${phone ? '' : '; no live-390 shot, so nothing set for small screens'}` : 'no live-1440 shot yet: sections span the whole window (shoot the live page first, then run this again)'}\nMeasure it:  node measure.mjs build "${capture}" "${join(out, 'index.html')}"`)
+console.log(`Assembled ${page.sections.length} sections  ->  ${short(join(out, 'index.html'))}\n  ${links.length} stylesheets in css/, ${Object.keys(map).length} asset files in assets/\n  your changes go in css/fixes.css and js/site.js (kept when this runs again)${inherited ? `\n  text settings the live page sets on its root, given to every section: ${inherited}` : ''}\n  ${wide ? `each section's styles limited to its own wrapper (.mm-wrap-N)${pageColor && pageColor !== liveBody ? `; page background ${pageColor}, painted by a wrapper on the live page` : ''}${backed ? `; ${backed} wrappers given the color behind them` : ''}${queried ? `; ${queried} wrappers stand in for the container their @container rules answer to` : ''}${stood || loose.length ? `\n  ${stood ? `${stood} canvas ${stood === 1 ? 'scene shows' : 'scenes show'} a still of the live one (the drawing is a script and is not rebuilt)` : ''}${loose.length ? `${stood ? '; ' : ''}no canvas tag in the code for ${loose.join(', ')}: place the picture where the scene was` : ''}` : ''}\n  ${contained} sections placed in the container measured on the live page (the others bring their own)${tuned ? `; ${tuned}` : ''}${anchored ? `; ${anchored} wrapper${anchored > 1 ? 's' : ''} made the anchor of an absolutely placed part` : ''} (css/page.css)${phone ? '' : '; no live-390 shot, so nothing set for small screens'}` : 'no live-1440 shot yet: sections span the whole window (shoot the live page first, then run this again)'}\nMeasure it:  node measure.mjs build "${short(capture)}" "${short(join(out, 'index.html'))}"`)

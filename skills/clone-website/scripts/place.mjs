@@ -8,7 +8,9 @@
 // stylesheet:
 //     Pricing.jsx        the component (React) or Pricing.vue (Vue)
 //     pricing.html.js    the markup as a string, untouched
-//     pricing.css        the section's stylesheet, untouched
+//     pricing.css        the section's stylesheet, each rule limited to this
+//                        section's wrapper (two sections can use one class
+//                        name for different things)
 // Nothing is converted or retyped, so the first measured pass shows the capture
 // itself. Turning a section into hand-shaped JSX or a Vue template is the
 // cleanup pass, done one section at a time with score.mjs as the check.
@@ -18,12 +20,13 @@
 //
 // Every section root carries data-mm-section="<order>". page.css gives each
 // wrapper (.mm-wrap-<order>) the container width measured on the live page,
-// when the live page has been shot. The script prints the imports and the page
+// when the live page has been shot, and makes it the container the section's
+// @container rules answer to when the live page had one above it. The script prints the imports and the page
 // composition. Existing files are left alone unless --force is given.
-import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises'
+import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { fail, parseArgs } from './lib.mjs'
+import { fail, inheritedTextRule, parseArgs, scopeCss } from './lib.mjs'
 
 const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'force'])
 if (flags.help || !rest[0] || !flags.out) fail('Usage: node place.mjs <capture folder> --out <components folder> [--as react|vue] [--prefix Landing] [--force]', flags.help ? 0 : 1)
@@ -50,22 +53,29 @@ const boxes = async (name) => {
   const file = join(capture, 'shots', `${name}.json`)
   if (!existsSync(file)) return null
   const j = JSON.parse(await readFile(file, 'utf8'))
-  return { width: j.width, byOrder: new Map((j.sections || []).filter(x => x.found && !x.hidden).map(x => [x.order, x.box])) }
+  return { width: j.width, inner: j.inner || j.width, body: j.bodyBackground, behind: new Map((j.sections || []).filter(x => x.found && !x.hidden && x.backdrop).map(x => [x.order, x.backdrop])), containers: new Map((j.sections || []).filter(x => x.container).map(x => [x.order, x.container])), inherits: j.inherits, head: j.head, title: j.title, byOrder: new Map((j.sections || []).filter(x => x.found && !x.hidden).map(x => [x.order, x.box])) }
 }
 const wide = await boxes('live-1440')
 const phone = await boxes('live-390')
 const rules = ['.mm-wrap{display:flow-root}']
+// Text settings the live page sets on its root: every section inherits them there, so the wrappers give them here.
+const inherited = inheritedTextRule('.mm-wrap', wide?.inherits)
+if (inherited) rules.push(inherited)
+// The color a wrapper above the section painted behind it on the live page.
+const behind = [...(wide?.behind || [])].filter(([, color]) => color !== wide.body)
+// One color behind every section is the page's: one rule, and a line in the output to set it on the page too.
+const pageColor = behind.length && behind.length === wide.byOrder.size && new Set(behind.map(([, c]) => c)).size === 1 ? behind[0][1] : null
+if (pageColor) rules.push(`.mm-wrap{background-color:${pageColor}}`)
+else for (const [order, color] of behind) rules.push(`.mm-wrap-${order}{background-color:${color}}`)
 let contained = 0
 for (const s of page.sections) {
   const box = wide?.byOrder.get(s.order)
-  if (!box || wide.width - box.w <= 16 || Math.abs(box.x - (wide.width - box.w) / 2) > 4) continue
+  if (!box || wide.inner - box.w <= 16 || Math.abs(box.x - (wide.inner - box.w) / 2) > 4) continue
   const small = phone?.byOrder.get(s.order)
-  const pad = small && small.x > 0 && small.x <= 64 && Math.abs(small.x * 2 + small.w - phone.width) <= 4 ? small.x : 0
+  const pad = small && small.x > 0 && small.x <= 64 && Math.abs(small.x * 2 + small.w - phone.inner) <= 4 ? small.x : 0
   contained++
   rules.push(`.mm-wrap-${s.order}{max-width:${box.w + pad * 2}px;margin-inline:auto;${pad ? `padding-inline:${pad}px;` : ''}box-sizing:border-box}`)
 }
-await write('page.css', rules.join('\n') + '\n')
-
 const placed = []
 const used = new Set()
 for (const s of page.sections) {
@@ -75,7 +85,14 @@ for (const s of page.sections) {
   const code = await readFile(join(capture, s.files.code), 'utf8')
   const stem = s.files.code.split('/').pop().replace(/^\d+-/, '').replace(/\.\w+$/, '')
   const css = s.files.css ? `${stem}.css` : null
-  if (css && (!existsSync(join(out, css)) || flags.force)) await copyFile(join(capture, s.files.css), join(out, css))
+  if (css) {
+    const sheet = await readFile(join(capture, s.files.css), 'utf8')
+    // A jsx or vue capture keeps its rules in the component; its .css holds @keyframes only.
+    await write(css, page.framework === 'html' ? scopeCss(sheet, `.mm-wrap-${s.order}`) : sheet)
+    // @container rules answer to a container above the section on the live page: the wrapper becomes it.
+    const above = wide?.containers.get(s.order)
+    if (above && /@container\b/.test(sheet)) rules.push(`.mm-wrap-${s.order}{container-type:inline-size${above.name ? `;container-name:${above.name}` : ''}}`)
+  }
   const file = `${name}.${target === 'react' ? 'jsx' : 'vue'}`
 
   if (page.framework === 'jsx') {
@@ -96,12 +113,15 @@ for (const s of page.sections) {
   placed.push({ order: s.order, name, file, css, label: s.label, wrapped: page.framework !== 'jsx' && page.framework !== 'vue' })
 }
 
+await write('page.css', rules.join('\n') + '\n')
+
 const wide2 = Math.max(...placed.map(x => x.file.length))
 const attr = target === 'react' ? 'className' : 'class'
 const lines = [
   `Placed ${placed.length} sections in ${out}`,
   ...placed.map(p => `  ${String(p.order).padStart(2, '0')}  ${p.file.padEnd(wide2)}  ${p.label.slice(0, 48)}`),
   `  page.css: ${wide ? `${contained} sections given the container width measured on the live page` : 'no live-1440 shot yet, so no container widths (shoot the live page, then run this again with --force)'}`,
+  ...(pageColor ? [`  the live page paints ${pageColor} behind every section from a wrapper, not from <body>: set it as the page background too`] : []),
   '',
   'Compose them in page order:',
   '',

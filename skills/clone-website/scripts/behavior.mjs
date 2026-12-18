@@ -2,28 +2,34 @@
 // behavior.mjs - what a page does, not what it looks like: motion and working parts.
 //
 //   node behavior.mjs <url | file.html> --out <path without extension>
-//                     [--sections <page.json>] [--width 1440] [--against <live result>.json]
+//                     [--sections <page.json>] [--width 1440] [--only menu]
+//                     [--against <live result>.json]
 //
 // Per section it records: what fades or slides in on scroll, which CSS
 // animations loop, what stays pinned while scrolling, what buttons and links do
-// on hover, and whether accordions and tabs react to a click. It also counts
-// the parts that are not code (video, canvas, embeds).
+// on hover, and whether accordions, tabs and menus open. For each one that
+// opens it keeps what appeared (the text, and for a menu its links), because a
+// closed panel is often not in the page at all until it is opened. It also
+// counts the parts that are not code (video, canvas, embeds).
+// --only menu tests the menus and nothing else: the pass for phone width,
+// where the header's links sit behind a menu button.
 //
 // Run it on the live page first, then on the build with --against the live
 // result: it prints what the live page does that the build does not.
-// It only hovers, and clicks accordion and tab buttons. It never follows a
-// link or submits a form.
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
+// It only hovers, and clicks buttons that open something (accordion items,
+// tabs, menu buttons). It never clicks a link and never submits a form.
+import { readFile, writeFile, mkdir, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { fail, launchBrowser, parseArgs } from './lib.mjs'
+import { fail, launchBrowser, parseArgs, short, slugify, pageLocale, noScrollbarRoom } from './lib.mjs'
 
 const { flags, rest } = parseArgs(process.argv.slice(2), ['help'])
-if (flags.help || !rest[0] || !flags.out) fail('Usage: node behavior.mjs <url | file.html> --out <path without extension> [--sections <page.json>] [--width 1440] [--against <live result>.json]', flags.help ? 0 : 1)
+if (flags.help || !rest[0] || !flags.out) fail('Usage: node behavior.mjs <url | file.html> --out <path without extension> [--sections <page.json>] [--width 1440] [--only menu] [--against <live result>.json]', flags.help ? 0 : 1)
 const target = /^https?:\/\//i.test(rest[0]) ? rest[0] : existsSync(rest[0]) ? pathToFileURL(resolve(rest[0])).href : fail(`Not a web address or an existing file: ${rest[0]}`)
 const width = Math.max(320, Math.min(2560, Number(flags.width || 1440)))
 const outBase = resolve(String(flags.out).replace(/\.json$/i, ''))
+const menusOnly = flags.only === 'menu'
 
 let wanted = null
 if (typeof flags.sections === 'string') {
@@ -37,7 +43,8 @@ const browser = await launchBrowser()
 let record
 try {
   // Motion on: this is the one script that wants the page to move.
-  const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, reducedMotion: 'no-preference' })
+  const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, reducedMotion: 'no-preference', ...pageLocale(flags) })
+  await noScrollbarRoom(context)
   const page = await context.newPage()
   try { await page.goto(target, { waitUntil: 'load', timeout: 45000 }) } catch (e) { fail(`Could not open ${target}: ${String(e?.message || e).split('\n')[0]}`, 4) }
   await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {})
@@ -107,7 +114,8 @@ try {
   }, wanted)
 
   // 2. Scroll through slowly, the way a visitor would.
-  await page.evaluate(async () => {
+  if (menusOnly) await page.waitForTimeout(1200)
+  if (!menusOnly) await page.evaluate(async () => {
     const pause = ms => new Promise(r => setTimeout(r, ms))
     const step = Math.max(300, innerHeight * 0.6)
     for (let y = 0, i = 0; y < document.documentElement.scrollHeight && i < 70; y += step, i++) { scrollTo(0, y); await pause(350) }
@@ -115,7 +123,7 @@ try {
   })
 
   // 3. Read what the page shows about itself, and pick what to hover and click.
-  const found = await page.evaluate(() => {
+  const found = await page.evaluate((menusOnly) => {
     const { groups, sectionOf, hidden } = window.__mmProbe
     const clean = t => String(t || '').replace(/\s+/g, ' ').trim()
     const visible = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 4 && r.height > 4 && cs.visibility !== 'hidden' && cs.display !== 'none' && Number(cs.opacity) > 0.05 }
@@ -161,7 +169,7 @@ try {
     // What to hover: the things that look like buttons first, at most 6 a section.
     const hovers = []
     const perSection = new Map()
-    const candidates = [...document.querySelectorAll('a[href], button, [role="button"]')].filter(el => visible(el) && clean(el.innerText).length > 1 && clean(el.innerText).length < 60)
+    const candidates = menusOnly ? [] : [...document.querySelectorAll('a[href], button, [role="button"]')].filter(el => visible(el) && clean(el.innerText).length > 1 && clean(el.innerText).length < 60)
     const buttonish = (el) => { const cs = getComputedStyle(el); return el.tagName === 'BUTTON' || !/rgba\(0, 0, 0, 0\)|transparent/.test(cs.backgroundColor) || parseFloat(cs.borderTopWidth) > 0 }
     for (const el of [...candidates.filter(buttonish), ...candidates.filter(el => !buttonish(el))]) {
       const order = sectionOf(el)
@@ -171,31 +179,47 @@ try {
       el.setAttribute('data-mm-hover', String(hovers.length))
       hovers.push({ order, text: clean(el.innerText).slice(0, 50) })
     }
-    // What to click: one accordion item and one tab list per section.
+    // What to open: accordion items, tabs, and whatever opens a menu. Several
+    // per section, so the record holds what each one shows.
     const clicks = []
-    const seen = new Set()
+    const perGroup = new Map()
+    const LIMIT = { accordion: 8, tab: 6, menu: 8 }
     const add = (el, kind) => {
       const order = sectionOf(el)
-      if (seen.has(kind + order) || clicks.length >= 16 || !visible(el)) return
-      seen.add(kind + order)
+      const n = perGroup.get(kind + order) || 0
+      if (n >= LIMIT[kind] || clicks.length >= 48 || !visible(el) || el.hasAttribute('data-mm-click')) return
+      perGroup.set(kind + order, n + 1)
       el.setAttribute('data-mm-click', String(clicks.length))
-      clicks.push({ order, kind, text: clean(el.innerText).slice(0, 50) })
+      const href = el.tagName === 'A' ? (el.getAttribute('href') || '') : ''
+      clicks.push({ order, kind, text: clean(el.innerText || el.getAttribute('aria-label') || '').slice(0, 50), isLink: href !== '' && !href.startsWith('#') })
     }
-    for (const el of document.querySelectorAll('details > summary')) add(el, 'accordion')
-    for (const el of document.querySelectorAll('button[aria-expanded]:not([aria-haspopup]), [role="button"][aria-expanded]:not([aria-haspopup])')) if (!el.closest('form') && !el.closest('nav, header')) add(el, 'accordion')
-    for (const list of document.querySelectorAll('[role="tablist"]')) {
-      const tabs = [...list.querySelectorAll('[role="tab"]')]
-      const next = tabs.find(t => t.getAttribute('aria-selected') !== 'true')
-      if (next) add(next, 'tab')
+    const inHeader = el => !!el.closest('header, nav, [role="banner"], [role="navigation"]')
+    if (!menusOnly) {
+      for (const el of document.querySelectorAll('details > summary')) if (!inHeader(el)) add(el, 'accordion')
+      for (const el of document.querySelectorAll('button[aria-expanded]:not([aria-haspopup]), [role="button"][aria-expanded]:not([aria-haspopup])')) if (!el.closest('form') && !inHeader(el)) add(el, 'accordion')
+      for (const list of document.querySelectorAll('[role="tablist"]')) {
+        for (const tab of list.querySelectorAll('[role="tab"]')) if (tab.getAttribute('aria-selected') !== 'true') add(tab, 'tab')
+      }
+    }
+    // Menus: anything that says it opens a popup, and what expands inside the header.
+    for (const el of document.querySelectorAll('[aria-haspopup]')) if (!el.closest('form')) add(el, 'menu')
+    for (const el of document.querySelectorAll('button[aria-expanded], [role="button"][aria-expanded], a[aria-expanded], details > summary')) if (inHeader(el)) add(el, 'menu')
+    // A phone menu button often carries no ARIA at all: an icon-only button in the header.
+    for (const el of document.querySelectorAll('header button, nav button, [role="banner"] button, header [role="button"]')) {
+      if (clean(el.innerText).length > 1) continue
+      const named = `${el.getAttribute('aria-label') || ''} ${typeof el.className === 'string' ? el.className : ''} ${el.id || ''}`
+      if (/menu|nav|burger|toggle|drawer/i.test(named)) add(el, 'menu')
     }
     scrollTo(0, 0)
-    return { sections: [...per.values()], hovers, clicks, title: document.title }
-  })
+    // Every address the page links to, shown or not: a menu panel that is in the markup, hidden, is found by these.
+    const hrefs = [...new Set([...document.querySelectorAll('a[href]')].map(a => a.getAttribute('href')))].slice(0, 1200)
+    return { sections: [...per.values()], hovers, clicks, hrefs, title: document.title }
+  }, menusOnly)
 
   // 4. Hover each candidate and note what changes on it or inside it.
   const read = el => el.evaluate((node, props) => {
-    const pick = (n) => { const cs = getComputedStyle(n); return props.map(p => cs[p]).join('|') }
-    return { self: props.map(p => getComputedStyle(node)[p]), inner: [...node.querySelectorAll('*')].slice(0, 12).map(pick).join('~') }
+    const name = n => n.tagName.toLowerCase() + (typeof n.className === 'string' && n.className.trim() ? '.' + n.className.trim().split(/\s+/)[0] : '')
+    return { self: props.map(p => getComputedStyle(node)[p]), inner: [...node.querySelectorAll('*')].slice(0, 12).map(n => ({ k: name(n), v: props.map(p => getComputedStyle(n)[p]) })) }
   }, HOVER_PROPS)
   for (const [i, h] of found.hovers.entries()) {
     h.changes = []
@@ -209,31 +233,145 @@ try {
       await page.waitForTimeout(350)
       const after = await read(el)
       h.changes = HOVER_PROPS.filter((p, k) => before.self[k] !== after.self[k])
-      if (before.inner !== after.inner) h.changes.push('inner parts')
+      // The values it changes to: what a dead hover in the build has to be given.
+      if (h.changes.length) h.to = Object.fromEntries(h.changes.map(p => [p, String(after.self[HOVER_PROPS.indexOf(p)]).slice(0, 300)]))
+      // What changes inside it (an arrow that slides, an icon that takes a color): which part, and to what.
+      const inner = []
+      after.inner.forEach((n, j) => {
+        const was = before.inner[j]
+        if (!was || was.k !== n.k) return
+        n.v.forEach((v, k) => { if (v !== was.v[k] && inner.length < 3 && !inner.some(i => i.el === n.k && i.to === String(v).slice(0, 200))) inner.push({ el: n.k, prop: HOVER_PROPS[k], to: String(v).slice(0, 200) }) })
+      })
+      if (inner.length) { h.changes.push('inner parts'); h.inner = inner }
     } catch { h.skipped = true }
   }
   await page.mouse.move(2, 2).catch(() => {})
 
-  // 5. Click accordion items and tabs: does anything open or switch?
+  // 5. Open each accordion item, tab and menu: does it respond, and what appears?
+  const look = (el, wide) => el.evaluate((node, wide) => {
+    const clean = t => String(t || '').replace(/\s+/g, ' ').trim()
+    const d = node.closest('details')
+    const controlled = node.getAttribute('aria-controls') ? document.getElementById(node.getAttribute('aria-controls')) : null
+    const region = node.closest('section, [data-mm-section], main, body')
+    const shown = (a) => {
+      if (a.checkVisibility && !a.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false
+      const r = a.getBoundingClientRect()
+      return r.width > 2 && r.height > 2 && r.right > 0 && r.left < innerWidth
+    }
+    return {
+      state: [d ? d.open : '', node.getAttribute('aria-expanded'), node.getAttribute('aria-selected'), controlled ? Math.round(controlled.getBoundingClientRect().height) : '', region ? Math.round(region.getBoundingClientRect().height) : '', region ? region.innerText.length : ''].join('|'),
+      flags: [d ? d.open : '', node.getAttribute('aria-expanded'), controlled ? Math.round(controlled.getBoundingClientRect().height) : ''].join('|'),
+      height: region ? Math.round(region.getBoundingClientRect().height) : 0,
+      lines: ((wide ? document.body : region)?.innerText || '').split('\n').map(clean).filter(l => l.length > 1),
+      links: [...document.querySelectorAll('a[href]')].filter(shown).map(a => `${String(a.innerText || '').split('\n').map(clean).filter(Boolean).slice(0, 2).join(' | ').slice(0, 100)} -> ${a.getAttribute('href')}`)
+    }
+  }, wide)
+  const startUrl = page.url().split('#')[0]
+  // A picture of each thing while it is open: how the open state looks is not
+  // in the capture, and no score covers it.
+  const openDir = `${outBase}-open`
+  await rm(openDir, { recursive: true, force: true })
+  const pictured = new Set()
   for (const [i, c] of found.clicks.entries()) {
     try {
       const el = page.locator(`[data-mm-click="${i}"]`).first()
-      await el.scrollIntoViewIfNeeded({ timeout: 1500 })
-      const state = () => el.evaluate((node) => {
-        const d = node.closest('details')
-        const controlled = node.getAttribute('aria-controls') ? document.getElementById(node.getAttribute('aria-controls')) : null
-        const region = node.closest('section, [data-mm-section], main, body')
-        return [d ? d.open : '', node.getAttribute('aria-expanded'), node.getAttribute('aria-selected'), controlled ? Math.round(controlled.getBoundingClientRect().height) : '', region ? Math.round(region.getBoundingClientRect().height) : '', region ? region.innerText.length : ''].join('|')
-      })
-      const before = await state()
-      await el.click({ timeout: 1500 })
-      await page.waitForTimeout(450)
-      c.works = (await state()) !== before
-      if (c.works && c.kind === 'accordion') { await el.click({ timeout: 1500 }).catch(() => {}); await page.waitForTimeout(200) }
-    } catch { c.skipped = true }
+      // A page that is still settling never counts as "stable": scroll to it anyway.
+      await el.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => el.evaluate(node => node.scrollIntoView({ block: 'center' })))
+      const menu = c.kind === 'menu'
+      await page.mouse.move(2, 2)
+      const before = await look(el, menu)
+      const had = { lines: new Set(before.lines), links: new Set(before.links) }
+      let after = before
+      // A menu responds when its own state changes or links appear. Page text is
+      // not proof: a rotating headline changes it too.
+      const responded = () => (menu ? after.flags !== before.flags || after.links.some(l => !had.links.has(l)) : after.state !== before.state)
+      if (menu) {
+        await el.hover({ timeout: 1500, force: true })
+        await page.waitForTimeout(450)
+        after = await look(el, menu)
+        if (responded()) c.how = 'hover'
+      }
+      if (!c.how && !c.isLink) {
+        await el.click({ timeout: 1500 })
+        await page.waitForTimeout(450)
+        if (page.url().split('#')[0] !== startUrl) {
+          // It was a way out of the page, not a menu. Come back and leave the rest alone.
+          c.skipped = true
+          await page.goto(target, { waitUntil: 'load', timeout: 45000 }).catch(() => {})
+          break
+        }
+        after = await look(el, menu)
+        if (responded()) c.how = 'click'
+      }
+      c.works = !!c.how
+      if (c.works) {
+        const group = `${c.kind}${c.order}`
+        if (pictured.size < 16 && (c.kind !== 'accordion' || ![...pictured].some(p => p.startsWith(group + '|')))) {
+          pictured.add(`${group}|${i}`)
+          await mkdir(openDir, { recursive: true })
+          c.picture = join(openDir, `${String(c.order).padStart(2, '0')}-${c.kind}-${slugify(c.text, 28) || i}.png`)
+          await page.screenshot({ path: c.picture }).catch(() => { delete c.picture })
+        }
+        if (!menu) c.grew = after.height - before.height
+        const lines = after.lines.filter(l => !had.lines.has(l))
+        if (lines.length) c.shows = lines.slice(0, 14).join(' / ').slice(0, 700)
+        const links = after.links.filter(l => !had.links.has(l))
+        if (menu && links.length) c.links = links.slice(0, 60)
+        // Put it back the way it was.
+        if (c.kind === 'accordion') await el.click({ timeout: 1500 }).catch(() => {})
+        if (menu) {
+          await page.keyboard.press('Escape').catch(() => {})
+          await page.mouse.move(2, 2)
+          await page.waitForTimeout(200)
+          if (c.how === 'click' && (await look(el, false)).flags !== before.flags) await el.click({ timeout: 1500, force: true }).catch(() => {})
+          await page.waitForTimeout(250)
+          // A line that is still there once the menu is closed was not the menu's
+          // (a headline that rotates, a counter).
+          const closed = new Set((await look(el, true)).lines)
+          const own = lines.filter(l => !closed.has(l))
+          if (own.length) c.shows = own.slice(0, 14).join(' / ').slice(0, 700)
+        }
+        await page.waitForTimeout(200)
+      }
+    } catch (e) { c.skipped = true; c.error = String(e?.message || e).split(String.fromCharCode(10))[0].slice(0, 160) }
   }
 
-  record = { target, probedAt: new Date().toISOString(), width, title: found.title, sections: found.sections.filter(s => s.order !== 0 || s.reveals || s.looping.length || s.pinned.length || s.videos || s.canvases || s.embeds || s.popups), hovers: found.hovers, clicks: found.clicks }
+  // A canvas scene is drawn by a script: no code and no file carries it. A
+  // still of each one, as this browser drew it, can stand in its place.
+  const stills = []
+  if (!menusOnly) {
+    const stillDir = `${outBase}-canvas`
+    await rm(stillDir, { recursive: true, force: true })
+    const canvases = await page.evaluate(() => {
+      const { sectionOf } = window.__mmProbe
+      const seen = new Map()
+      const list = []
+      for (const el of document.querySelectorAll('canvas')) {
+        const order = sectionOf(el) || 0
+        const index = (seen.get(order) || 0) + 1 // its place among the section's canvases, drawn or not
+        seen.set(order, index)
+        const r = el.getBoundingClientRect()
+        const cs = getComputedStyle(el)
+        if (!order || r.width < 40 || r.height < 40 || cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) < 0.05) continue
+        el.setAttribute('data-mm-canvas', `${order}-${index}`)
+        list.push({ order, index, w: Math.round(r.width), h: Math.round(r.height) })
+      }
+      return list
+    }).catch(() => [])
+    for (const c of canvases.slice(0, 8)) {
+      try {
+        const node = page.locator(`[data-mm-canvas="${c.order}-${c.index}"]`)
+        await node.scrollIntoViewIfNeeded({ timeout: 3000 })
+        await page.waitForTimeout(900) // a scene starts drawing when it comes into view
+        await mkdir(stillDir, { recursive: true })
+        c.picture = join(stillDir, `${String(c.order).padStart(2, '0')}-canvas-${c.index}.png`)
+        await node.screenshot({ path: c.picture, timeout: 8000 })
+        stills.push(c)
+      } catch {}
+    }
+  }
+
+  record = { target, probedAt: new Date().toISOString(), width, canvases: stills.length ? stills : undefined, only: menusOnly ? 'menu' : undefined, title: found.title, sections: menusOnly ? [] : found.sections.filter(s => s.order !== 0 || s.reveals || s.looping.length || s.pinned.length || s.videos || s.canvases || s.embeds || s.popups), hovers: found.hovers, clicks: found.clicks, hrefs: found.hrefs }
   await mkdir(dirname(outBase), { recursive: true })
   await writeFile(`${outBase}.json`, JSON.stringify(record, null, 2))
 } finally {
@@ -244,49 +382,111 @@ try {
 const name = s => `${String(s.order).padStart(2, '0')} ${String(s.label || '').slice(0, 40)}`.trim()
 const sum = key => record.sections.reduce((n, s) => n + (Array.isArray(s[key]) ? s[key].length : s[key] || 0), 0)
 const reacting = record.hovers.filter(h => h.changes?.length).length
-const lines = [
-  `Behavior of ${target}`,
-  `  on scroll: ${sum('reveals')} elements fade or slide in   looping animations: ${sum('looping')}   pinned: ${sum('pinned')}`,
-  `  hover: ${reacting} of ${record.hovers.length} buttons and links react`,
-  `  click: ${record.clicks.filter(c => c.works).length} of ${record.clicks.length} accordions and tabs respond`,
-  `  not code: ${sum('videos')} videos, ${sum('canvases')} canvases, ${sum('embeds')} embeds   carousels: ${sum('carousels')}   forms: ${sum('forms')}`,
-  `  ->  ${outBase}.json`
-]
+const opened = (...kinds) => { const all = record.clicks.filter(c => kinds.includes(c.kind)); return `${all.filter(c => c.works).length} of ${all.length}` }
+const lines = menusOnly
+  ? [
+      `Menus of ${target} at ${width} px`,
+      `  ${opened('menu')} menu buttons open something`,
+      `  ->  ${short(outBase)}.json`
+    ]
+  : [
+      `Behavior of ${target}`,
+      `  on scroll: ${sum('reveals')} elements fade or slide in   looping animations: ${sum('looping')}   pinned: ${sum('pinned')}`,
+      `  hover: ${reacting} of ${record.hovers.length} buttons and links react`,
+      `  open: ${opened('accordion', 'tab')} accordion items and tabs respond   menus: ${opened('menu')} open`,
+      `  not code: ${sum('videos')} videos, ${sum('canvases')} canvases, ${sum('embeds')} embeds   carousels: ${sum('carousels')}   forms: ${sum('forms')}`,
+      record.canvases?.length ? `  a still of ${record.canvases.length} canvas ${record.canvases.length === 1 ? 'scene' : 'scenes'}, as drawn here  ->  ${short(outBase)}-canvas/` : null,
+      `  ->  ${short(outBase)}.json`
+    ]
 
 if (typeof flags.against === 'string') {
   const live = JSON.parse(await readFile(flags.against, 'utf8'))
   const mine = new Map(record.sections.map(s => [s.order, s]))
   const norm = t => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim()
-  const gaps = []
-  let checks = 0
+  // Two kinds of check. Working parts are what a visitor operates: without
+  // them the page does not work. Effects are how it moves: the page is
+  // complete without them.
+  const tally = { works: { checks: 0, gaps: [] }, effects: { checks: 0, gaps: [] } }
+  const check = (type, failed, text) => { tally[type].checks++; if (failed) tally[type].gaps.push(text) }
+  const css = p => p.replace(/[A-Z]/g, c => '-' + c.toLowerCase())
   for (const l of live.sections) {
     const b = mine.get(l.order) || { reveals: 0, looping: [], pinned: [], videos: 0, canvases: 0, embeds: 0, carousels: 0, details: 0, expanders: 0, tabs: 0, forms: 0 }
-    const miss = (cond, text) => { checks++; if (cond) gaps.push(`${name(l)}: ${text}`) }
-    if (l.reveals >= 3) miss(b.reveals < Math.ceil(l.reveals / 3), `${l.reveals} elements fade or slide in on scroll on the live page, ${b.reveals} in the build`)
-    for (const n of l.looping) miss(!b.looping.includes(n) && b.looping.length < l.looping.length, `looping animation "${n}" does not run (the build has ${b.looping.length ? b.looping.join(', ') : 'none'})`)
-    if (l.pinned.length) miss(!b.pinned.length, `stays in view while scrolling on the live page (${l.pinned[0]}), not in the build`)
-    if (l.carousels) miss(!b.carousels, `${l.carousels} carousel(s) on the live page, none in the build`)
-    if (l.videos) miss(b.videos < l.videos, `${l.videos} video(s) on the live page, ${b.videos} in the build`)
-    if (l.canvases) miss(b.canvases < l.canvases, `${l.canvases} canvas scene(s) on the live page: not code, needs a stand-in or the original script`)
-    if (l.embeds) miss(b.embeds < l.embeds, `${l.embeds} embed(s) on the live page, ${b.embeds} in the build`)
-    if (l.forms) miss(b.forms < l.forms, `${l.forms} form(s) on the live page, ${b.forms} in the build`)
+    const at = l.order === 0 ? 'outside the sections (an overlay or a bar the page adds around them)' : name(l)
+    if (l.reveals >= 3) check('effects', b.reveals < Math.ceil(l.reveals / 3), `${at}: ${l.reveals} elements fade or slide in on scroll on the live page, ${b.reveals} in the build`)
+    for (const n of l.looping) check('effects', !b.looping.includes(n) && b.looping.length < l.looping.length, `${at}: looping animation "${n}" does not run (the build has ${b.looping.length ? b.looping.join(', ') : 'none'})`)
+    if (l.pinned.length) check('effects', b.pinned.length < l.pinned.length, `${at}: ${l.pinned.length} element${l.pinned.length > 1 ? 's stay' : ' stays'} in view while scrolling on the live page (${l.pinned.slice(0, 3).join('; ')}), ${b.pinned.length} in the build`)
+    if (l.canvases) check('effects', b.canvases < l.canvases, `${at}: ${l.canvases} canvas scene(s) on the live page: not code, needs a stand-in or the original script`)
+    if (l.carousels) check('works', !b.carousels, `${at}: ${l.carousels} carousel(s) on the live page, none in the build`)
+    if (l.videos) check('works', b.videos < l.videos, `${at}: ${l.videos} video(s) on the live page, ${b.videos} in the build`)
+    if (l.embeds) check('works', b.embeds < l.embeds, `${at}: ${l.embeds} embed(s) on the live page, ${b.embeds} in the build`)
+    if (l.forms) check('works', b.forms < l.forms, `${at}: ${l.forms} form(s) on the live page, ${b.forms} in the build`)
   }
   const buildHover = new Map(record.hovers.map(h => [`${h.order}|${norm(h.text)}`, h]))
   for (const h of live.hovers) {
     if (!h.changes?.length) continue
-    checks++
     const b = buildHover.get(`${h.order}|${norm(h.text)}`)
     if (!b) continue
-    if (!b.changes?.length) gaps.push(`${String(h.order).padStart(2, '0')}: hovering "${h.text}" does nothing in the build (live changes ${h.changes.join(', ')})`)
+    const to = h.to ? Object.entries(h.to).slice(0, 3).map(([p, v]) => `${css(p)}: ${v}`).join('; ') : ''
+    const inside = h.inner?.length ? `inside it, ${h.inner.map(i => `${i.el} changes to ${css(i.prop)}: ${i.to}`).join('; ')}` : (h.changes.includes('inner parts') ? 'something inside it changes' : '')
+    check('effects', !b.changes?.length, `${String(h.order).padStart(2, '0')}: hovering "${h.text}" does nothing in the build (on the live page ${to ? `it changes to ${to}${Object.keys(h.to).length > 3 ? ', ...' : ''}${inside ? `; ${inside}` : ''}` : inside || `it changes ${h.changes.join(', ')}`})`)
   }
+  // Accordions, tabs and menus: one check per kind per section. It passes when
+  // everything that opens on the live page opens in the build.
+  // Addresses compared without the site in front: the build may write them in full.
+  const bare = h => String(h || '').replace(/^https?:\/\/[^/]+/i, '').replace(/\/$/, '') || '/'
+  const mineHrefs = new Set((record.hrefs || []).map(bare))
+  const pairKey = c => `${c.order}|${c.kind}|${norm(c.text)}`
+  const mineByKey = new Map(record.clicks.map(c => [pairKey(c), c]))
+  const groupsLive = new Map()
   for (const c of live.clicks) {
     if (!c.works) continue
-    checks++
-    const b = record.clicks.find(x => x.order === c.order && x.kind === c.kind)
-    if (!b) gaps.push(`${String(c.order).padStart(2, '0')}: the ${c.kind} ("${c.text}") is not in the build as one (no ${c.kind === 'tab' ? 'role="tab"' : 'expandable button or <details>'})`)
-    else if (!b.works) gaps.push(`${String(c.order).padStart(2, '0')}: clicking the ${c.kind} "${b.text}" does nothing in the build`)
+    const k = `${c.order}|${c.kind}`
+    if (!groupsLive.has(k)) groupsLive.set(k, [])
+    groupsLive.get(k).push(c)
   }
-  await writeFile(`${outBase}.gaps.json`, JSON.stringify({ against: flags.against, checks, gaps }, null, 2))
-  lines.push('', gaps.length ? `Behavior: ${checks - gaps.length} of ${checks} checks match the live page. Missing in the build:` : `Behavior: all ${checks} checks match the live page.`, ...gaps.map(g => `  - ${g}`))
+  const plural = { accordion: 'accordion items', tab: 'tabs', menu: 'menus' }
+  const missingMarkup = { accordion: 'an expandable button or <details>', tab: 'role="tab"', menu: 'a button with aria-expanded or aria-haspopup' }
+  for (const [k, items] of groupsLive) {
+    const [order, kind] = k.split('|')
+    const sameLive = live.clicks.filter(x => String(x.order) === order && x.kind === kind)
+    const sameMine = record.clicks.filter(x => String(x.order) === order && x.kind === kind)
+    const dead = []
+    for (const c of items) {
+      const b = mineByKey.get(pairKey(c)) || sameMine[sameLive.indexOf(c)]
+      // Responding is not enough: a flag that flips while nothing appears is not a menu.
+      let empty = ''
+      if (b?.works) {
+        if (c.links?.length >= 2 && (b.links?.length || 0) < Math.ceil(c.links.length / 2)) empty = `it responds in the build, but shows ${b.links?.length || 0} of the ${c.links.length} links; `
+        else if (kind === 'menu' && !c.links?.length && c.shows && !b.shows && !b.links?.length) empty = 'it responds in the build, but nothing new is shown; '
+        else if (kind !== 'menu' && c.grew >= 8 && !(b.grew >= 4)) empty = 'its state changes in the build, but nothing opens (the section does not get taller: the open-state styles are missing); '
+        if (!empty) continue
+      }
+      const why = empty || (b?.skipped ? `could not be tried in the build (${b.error || 'it could not be clicked'}); ` : '')
+      const what = c.links?.length
+        ? `shows ${c.links.length} links: ${c.links.slice(0, 4).map(l => l.split(' -> ')[0] || l.split(' -> ')[1]).join(', ')}${c.links.length > 4 ? ', ...' : ''}`
+        : c.shows ? `shows "${c.shows.slice(0, 90)}${c.shows.length > 90 ? '...' : ''}"` : 'opens (its content is already in the capture, hidden)'
+      // A panel that is in the build's markup, hidden, is to be shown, not built again.
+      const there = c.links?.length ? c.links.filter(l => mineHrefs.has(bare(l.split(' -> ')[1]))).length : 0
+      const hint = !c.links?.length ? '' : there >= Math.ceil(c.links.length / 2) ? `; ${there} of these links are already in the build's markup, hidden: show that panel, or reuse those links, instead of typing them again` : '; the panel is not in the capture: build it from the record'
+      dead.push(`"${c.text || '(icon)'}" (${why}${b ? `on ${c.how}, the live page ${what}` : `not in the build as ${missingMarkup[kind]}; on ${c.how}, the live page ${what}`}${hint})`)
+    }
+    check('works', dead.length > 0, `${String(order).padStart(2, '0')}: ${dead.length} of ${items.length} ${plural[kind]} do not open as on the live page: ${dead.slice(0, 4).join('; ')}${dead.length > 4 ? `; and ${dead.length - 4} more` : ''}`)
+  }
+  const checks = tally.works.checks + tally.effects.checks
+  const gaps = [...tally.works.gaps, ...tally.effects.gaps]
+  await writeFile(`${outBase}.gaps.json`, JSON.stringify({ against: flags.against, checks, gaps, works: tally.works, effects: tally.effects }, null, 2))
+  const said = (label, part, parts, todo) => part.checks === 0 ? [] : [
+    '',
+    part.gaps.length ? `${label}: ${part.checks - part.gaps.length} of ${part.checks} match the live page (${parts}). ${todo}` : `${label}: all ${part.checks} match the live page (${parts}).`,
+    ...part.gaps.map(g => `  - ${g}`)
+  ]
+  const at = menusOnly ? ` at ${width} px` : ''
+  lines.push(
+    ...said(`Working parts${at}`, tally.works, menusOnly ? 'menus' : 'accordions, tabs, menus, carousels, forms, videos, embeds', 'Wire these:'),
+    ...said('Effects', tally.effects, 'scroll-in, looping animations, pinned elements, hover', 'Optional, the page is complete without them:')
+  )
+  if (checks === 0) lines.push('', `Nothing to check${at} on the live page.`)
+  const liveBase = String(flags.against).replace(/\.json$/i, '')
+  if (tally.works.gaps.some(g => / (accordion items|tabs|menus) do not open/.test(g))) lines.push('', `  What each one shows when opened (text, link lists): ${short(liveBase)}.json`, `  How each one looks open on the live page: ${short(liveBase)}-open/`, `  How yours look open, to compare by eye: ${short(outBase)}-open/`)
 }
 console.log(lines.join('\n'))
