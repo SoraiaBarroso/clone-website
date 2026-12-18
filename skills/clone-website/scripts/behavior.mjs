@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// probe.mjs - what a page does, not what it looks like: motion and working parts.
+// behavior.mjs - what a page does, not what it looks like: motion and working parts.
 //
-//   node probe.mjs <url | file.html> --out <path without extension>
-//                  [--sections <page.json>] [--width 1440] [--against <live probe>.json]
+//   node behavior.mjs <url | file.html> --out <path without extension>
+//                     [--sections <page.json>] [--width 1440] [--against <live result>.json]
 //
 // Per section it records: what fades or slides in on scroll, which CSS
 // animations loop, what stays pinned while scrolling, what buttons and links do
@@ -20,7 +20,7 @@ import { pathToFileURL } from 'node:url'
 import { fail, launchBrowser, parseArgs } from './lib.mjs'
 
 const { flags, rest } = parseArgs(process.argv.slice(2), ['help'])
-if (flags.help || !rest[0] || !flags.out) fail('Usage: node probe.mjs <url | file.html> --out <path without extension> [--sections <page.json>] [--width 1440] [--against <live probe>.json]', flags.help ? 0 : 1)
+if (flags.help || !rest[0] || !flags.out) fail('Usage: node behavior.mjs <url | file.html> --out <path without extension> [--sections <page.json>] [--width 1440] [--against <live result>.json]', flags.help ? 0 : 1)
 const target = /^https?:\/\//i.test(rest[0]) ? rest[0] : existsSync(rest[0]) ? pathToFileURL(resolve(rest[0])).href : fail(`Not a web address or an existing file: ${rest[0]}`)
 const width = Math.max(320, Math.min(2560, Number(flags.width || 1440)))
 const outBase = resolve(String(flags.out).replace(/\.json$/i, ''))
@@ -245,7 +245,7 @@ const name = s => `${String(s.order).padStart(2, '0')} ${String(s.label || '').s
 const sum = key => record.sections.reduce((n, s) => n + (Array.isArray(s[key]) ? s[key].length : s[key] || 0), 0)
 const reacting = record.hovers.filter(h => h.changes?.length).length
 const lines = [
-  `Probed ${target}`,
+  `Behavior of ${target}`,
   `  on scroll: ${sum('reveals')} elements fade or slide in   looping animations: ${sum('looping')}   pinned: ${sum('pinned')}`,
   `  hover: ${reacting} of ${record.hovers.length} buttons and links react`,
   `  click: ${record.clicks.filter(c => c.works).length} of ${record.clicks.length} accordions and tabs respond`,

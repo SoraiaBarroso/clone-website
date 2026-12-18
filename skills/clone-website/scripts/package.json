@@ -2,7 +2,8 @@
   "name": "clone-website-scripts",
   "private": true,
   "type": "module",
-  "description": "Scripts of the clone-website skill. capture.mjs and localize.mjs need nothing; shoot.mjs and compare.mjs drive the Chrome on this machine through playwright-core.",
+  "version": "0.3.0",
+  "description": "Scripts of the clone-website skill. fetch-page.mjs, assemble.mjs, place.mjs and localize.mjs need nothing installed; shoot.mjs, score.mjs and behavior.mjs drive the Chrome on this machine through playwright-core.",
   "engines": {
     "node": ">=18"
   },

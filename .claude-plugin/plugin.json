@@ -1,0 +1,22 @@
+{
+  "name": "clone-website",
+  "version": "0.3.0",
+  "description": "Clone a live web page into your own stack from its real code, then measure the build against the live page, section by section, and fix what differs. Uses the MiroMiro API.",
+  "author": {
+    "name": "MiroMiro",
+    "url": "https://miromiro.app"
+  },
+  "homepage": "https://miromiro.app/api/clone-website",
+  "repository": "https://github.com/SoraiaBarroso/clone-website",
+  "license": "MIT",
+  "keywords": [
+    "website-cloner",
+    "website-to-code",
+    "design-to-code",
+    "migration",
+    "react",
+    "vue",
+    "tailwindcss",
+    "visual-regression"
+  ]
+}

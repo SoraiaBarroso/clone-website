@@ -4,7 +4,7 @@
 //   node assemble.mjs <capture folder> --out <site folder> [--title "..."]
 //
 // For a project with no framework: index.html with every section in page
-// order (each root marked data-mm-section for compare.mjs), one stylesheet per
+// order (each root marked data-mm-section for score.mjs), one stylesheet per
 // section under css/, and the captured images, videos and fonts under assets/.
 // The capture must be --framework html (the default).
 //
@@ -25,9 +25,9 @@ const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'no-tune'])
 if (flags.help || !rest[0] || !flags.out) fail('Usage: node assemble.mjs <capture folder> --out <site folder> [--title "..."]', flags.help ? 0 : 1)
 const capture = resolve(rest[0])
 const out = resolve(String(flags.out))
-if (!existsSync(join(capture, 'page.json'))) fail(`No page.json in ${capture} - run capture.mjs first.`)
+if (!existsSync(join(capture, 'page.json'))) fail(`No page.json in ${capture} - run fetch-page.mjs first.`)
 const page = JSON.parse(await readFile(join(capture, 'page.json'), 'utf8'))
-if (page.framework !== 'html') fail(`This capture is ${page.framework}. A plain site needs the html one: run capture.mjs again without --framework (a page already captured today is not charged twice for the same framework, but html is a new extraction).`)
+if (page.framework !== 'html') fail(`This capture is ${page.framework}. A plain site needs the html one: run fetch-page.mjs again without --framework (a page already captured today is not charged twice for the same framework, but html is a new extraction).`)
 
 const map = JSON.parse(await readFile(join(capture, 'assets', 'assets.json'), 'utf8').catch(() => '{}'))
 await mkdir(join(out, 'css'), { recursive: true })
@@ -133,4 +133,4 @@ if (wide && !flags['no-tune']) {
     tuned = `space between sections not checked (${String(e?.stderr || e?.message || e).split('\n').find(Boolean)?.slice(0, 120)})`
   }
 }
-console.log(`Assembled ${page.sections.length} sections  ->  ${join(out, 'index.html')}\n  ${links.length} stylesheets in css/, ${Object.keys(map).length} asset files in assets/\n  ${wide ? `${contained} sections given the container width measured on the live page${tuned ? `; ${tuned}` : ''} (css/page.css)${phone ? '' : '; no live-390 shot, so nothing set for small screens'}` : 'no live-1440 shot yet: sections span the whole window (shoot the live page first, then run this again)'}\nShoot it:  node shoot.mjs "${join(out, 'index.html')}" --out <capture>/shots/build-1440`)
+console.log(`Assembled ${page.sections.length} sections  ->  ${join(out, 'index.html')}\n  ${links.length} stylesheets in css/, ${Object.keys(map).length} asset files in assets/\n  ${wide ? `${contained} sections given the container width measured on the live page${tuned ? `; ${tuned}` : ''} (css/page.css)${phone ? '' : '; no live-390 shot, so nothing set for small screens'}` : 'no live-1440 shot yet: sections span the whole window (shoot the live page first, then run this again)'}\nMeasure it:  node measure.mjs build "${capture}" "${join(out, 'index.html')}"`)

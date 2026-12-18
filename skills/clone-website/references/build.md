@@ -24,7 +24,8 @@ Then copy the assets to the public folder and run `localize.mjs` over the compon
 folder. The html capture's stylesheets already carry the `@font-face` rules; `localize`
 points them at the local font files.
 
-Compose the page from the lines `place.mjs` printed, serve it, shoot it, compare. On the
+Compose the page from the lines `place.mjs` printed, serve it, and measure it
+(`measure.mjs build`). On the
 page this was tested on, that first pass in a React project measured 93% against the live
 page before any hand edit. If yours is far below that, something whole-page is wrong
 (assets not served, a global stylesheet of the project overriding the sections): fix that
@@ -49,7 +50,7 @@ and do not come with it:
   section that already brings its container is unaffected by a wrapper of the same width.
   A section with `x: 0, w: 1440` is full-bleed.
 - **The space between sections.** Some sections bring their margin, some do not. The
-  compare report lists each gap that differs under "Whole page" ("space between sections
+  score report lists each gap that differs under "Whole page" ("space between sections
   03 and 04: 0 px, live has 128 px"). Put the difference as `margin-top` on that
   section's wrapper. Check it at 390 px too: the gap is often smaller there.
 
@@ -64,20 +65,22 @@ The first pass is correct and not yet idiomatic. Now, one section at a time:
    (`class` to `className`, `for` to `htmlFor`, self-closing tags, `style` strings to
    objects, SVG attributes to camelCase, comments): use the project's tooling or a small
    script, not your own retyping. Keep the section's stylesheet as it is.
-2. Shoot and compare. The section's score must not drop.
+2. Measure (`measure.mjs build <cap> <url> --only 1440`). The section's score must not
+   drop.
 3. Then, if the user wants it: split repeated cards into components, move colors and
    type to theme tokens from `design/DESIGN.md`, use the project's `Image` and `Link`
-   components, apply its naming. Compare after each round. The score is your regression
+   components, apply its naming, swap inline icons for the files in `media/svg/` or the
+   project's icon set. Measure after each round. The score is your regression
    test, and a cleanup that lowers it has changed how the page looks.
 
 Things the source framework left in the markup, safe to remove once the section is
 measured: `data-v-…` attributes, state classes of its transitions (`…-enter-active`,
-`…-visible`), empty `style` attributes. Remove them in a separate step and compare: a
+`…-visible`), empty `style` attributes. Remove them in a separate step and measure: a
 stylesheet rule occasionally still depends on one.
 
 ## The Tailwind formats (`jsx`, `vue`, `tailwind`)
 
-`capture.mjs --framework jsx|vue|tailwind` returns utility classes instead of a
+`fetch-page.mjs --framework jsx|vue|tailwind` returns utility classes instead of a
 stylesheet: a React component per section (all named `ExtractedComponent`; `place.mjs`
 renames them), a Vue single-file component, or plain markup. Repeated structures may come
 as a data array rendered with `.map()` or `v-for`. A `<style>` block carries rules with no
@@ -127,4 +130,8 @@ measure the first pass before believing them:
   `localize.mjs` again. It cannot undo a wrong base: if the first run wrote a bad path,
   place the sections again with `--force`.
 - **A background image is missing altogether.** Not every image the page shows is in the
-  section's code. `design/images.json` lists every image of the page with its address.
+  section's code. `media/media.json` lists every image of the page with its address, and
+  its local file when one was saved.
+- **An animation is a still picture or an empty box.** A script was playing it. If
+  `media/media.json` lists a Lottie file for the page, play that file with a Lottie
+  player in the element that held it.

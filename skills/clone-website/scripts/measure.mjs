@@ -1,0 +1,107 @@
+#!/usr/bin/env node
+// measure.mjs - the measuring steps in one command each.
+//
+//   node measure.mjs live <capture folder> [--wait <ms>] [--no-watch] [--no-behavior] [--reference]
+//       The live page, as the reference: a picture and the section positions at
+//       1440 and 390 px, and what the page does (scroll, hover, click, loops).
+//       --reference measures <capture>/reference.html instead, for a live page
+//       this machine cannot open.
+//
+//   node measure.mjs build <capture folder> <build url | index.html>
+//                    [--only 1440|390] [--zoom <order>] [--pass 90] [--all] [--no-behavior]
+//       The build against that reference: both widths shot and scored section
+//       by section, then the behavior the build is missing. --only measures one
+//       width, which is all a fix needs while you are working on it.
+//
+// It runs shoot.mjs, score.mjs and behavior.mjs with the paths filled in.
+// Everything lands in <capture>/shots, <capture>/compare and <capture>/compare-390.
+import { execFile } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { fail, parseArgs } from './lib.mjs'
+
+const USAGE = 'Usage: node measure.mjs live <capture folder> [--wait <ms>] [--no-watch] [--no-behavior] [--reference]\n       node measure.mjs build <capture folder> <build url | index.html> [--only 1440|390] [--zoom <order>] [--pass 90] [--all] [--no-behavior]'
+const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'no-watch', 'no-behavior', 'reference', 'all'])
+const [mode, capArg, buildTarget] = rest
+if (flags.help || !['live', 'build'].includes(mode) || !capArg) fail(USAGE, flags.help ? 0 : 1)
+const cap = resolve(capArg)
+const manifestPath = join(cap, 'page.json')
+if (!existsSync(manifestPath)) fail(`No page.json in ${cap} - run fetch-page.mjs first.`)
+const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+const shots = name => join(cap, 'shots', name)
+const WIDTHS = [1440, 390]
+
+const run = (script, args) => new Promise(done => {
+  execFile(process.execPath, [fileURLToPath(new URL(`./${script}`, import.meta.url)), ...args.map(String)], { maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+    done({ ok: !err, code: typeof err?.code === 'number' ? err.code : err ? 1 : 0, out: String(stdout).trimEnd(), err: String(stderr).trim() })
+  })
+})
+let failed = 0
+const show = (r) => {
+  if (r.out) console.log(r.out + '\n')
+  if (!r.ok) { failed = Math.max(failed, r.code || 1); console.log((r.err || 'failed with no message') + '\n') }
+  return r.ok
+}
+const readJson = file => { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return null } }
+const pass = (name, value) => (value !== undefined && value !== true ? [`--${name}`, value] : [])
+
+if (mode === 'live') {
+  const useReference = !!flags.reference
+  if (useReference && !existsSync(join(cap, 'reference.html'))) fail(`No reference.html in ${cap}.`)
+  const target = useReference ? join(cap, 'reference.html') : manifest.url
+  const common = [...(useReference ? [] : ['--sections', manifestPath]), ...pass('wait', flags.wait), ...(flags['no-watch'] ? ['--no-watch'] : [])]
+  const shoot = w => run('shoot.mjs', [target, '--width', w, '--out', shots(`live-${w}`), ...common])
+  let results = await Promise.all(WIDTHS.map(shoot))
+  // A section whose fade-in never ran shows nothing in the reference. One more
+  // try with a longer pause, unless the caller already chose one.
+  for (const [i, w] of WIDTHS.entries()) {
+    const hidden = (readJson(`${shots(`live-${w}`)}.json`)?.sections || []).filter(s => s.hidden).length
+    if (results[i].ok && hidden && flags.wait === undefined) {
+      console.log(`${hidden} section${hidden > 1 ? 's' : ''} still invisible at ${w} px: shooting again with a 2 second pause.\n`)
+      results[i] = await run('shoot.mjs', [target, '--width', w, '--out', shots(`live-${w}`), ...common, '--wait', 2000])
+    }
+  }
+  const shotOk = results.map(show)
+  if (!shotOk[0]) fail(`The live page could not be shot at 1440 px, so there is no reference yet.${useReference ? '' : `\nIf this machine cannot open the page, measure MiroMiro's copy instead: node measure.mjs live "${capArg}" --reference`}`, failed || 1)
+  if (!flags['no-behavior']) show(await run('behavior.mjs', [target, '--out', shots('live-behavior'), ...(useReference ? [] : ['--sections', manifestPath])]))
+  if (useReference) console.log("Reference: MiroMiro's copy of the page (reference.html), not the live page. Say so when you report the match.\n")
+  console.log(`Reference ready in ${join(cap, 'shots')}. Build the page, then:\n  node measure.mjs build "${capArg}" <build url or index.html>`)
+  process.exit(failed)
+}
+
+// ── build ────────────────────────────────────────────────────────────────────
+if (!buildTarget) fail(USAGE)
+const only = flags.only !== undefined ? Number(flags.only) : null
+if (only !== null && !WIDTHS.includes(only)) fail('--only takes 1440 or 390.')
+const widths = WIDTHS.filter(w => (only === null || only === w) && existsSync(`${shots(`live-${w}`)}.png`))
+if (!widths.length) fail(`No live reference in ${join(cap, 'shots')}${only ? ` at ${only} px` : ''}. Run first:  node measure.mjs live "${capArg}"`)
+const compareDir = w => join(cap, w === 1440 ? 'compare' : `compare-${w}`)
+
+const built = await Promise.all(widths.map(w => run('shoot.mjs', [buildTarget, '--width', w, '--out', shots(`build-${w}`)])))
+for (const [i, w] of widths.entries()) {
+  if (!built[i].ok) { show(built[i]); continue }
+  // The shot's own warnings (sideways scroll, failed requests) are repeated by the score report.
+  const scored = await run('score.mjs', ['--ref', shots(`live-${w}`), '--build', shots(`build-${w}`), '--out', compareDir(w), ...pass('pass', flags.pass), ...pass('zoom', flags.zoom), ...(flags.all ? ['--all'] : [])])
+  console.log(`──────── ${w} px ────────`)
+  show(scored)
+}
+const liveBehavior = `${shots('live-behavior')}.json`
+const withBehavior = !flags['no-behavior'] && only === null && existsSync(liveBehavior)
+if (withBehavior) {
+  console.log('──────── behavior ────────')
+  show(await run('behavior.mjs', [buildTarget, '--out', shots('build-behavior'), '--against', liveBehavior]))
+}
+
+// The three figures the hand-over needs, in one place.
+const summary = []
+for (const w of widths) {
+  const r = readJson(join(compareDir(w), 'report.json'))
+  if (r) summary.push(`${w} px: ${r.overall}% match, ${r.passed} of ${r.total} sections at or above ${r.passMark}${r.moving?.length ? ` (${r.moving.length} moving, set aside)` : ''}`)
+}
+if (withBehavior) {
+  const g = readJson(`${shots('build-behavior')}.gaps.json`)
+  if (g) summary.push(`behavior: ${g.checks - g.gaps.length} of ${g.checks} checks match the live page`)
+}
+if (summary.length) console.log(`Summary\n${summary.map(s => `  ${s}`).join('\n')}`)
+process.exit(failed)

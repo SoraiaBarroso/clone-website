@@ -11,7 +11,7 @@
 //     pricing.css        the section's stylesheet, untouched
 // Nothing is converted or retyped, so the first measured pass shows the capture
 // itself. Turning a section into hand-shaped JSX or a Vue template is the
-// cleanup pass, done one section at a time with compare.mjs as the check.
+// cleanup pass, done one section at a time with score.mjs as the check.
 //
 // A jsx or vue capture is copied as it is: the component is renamed after its
 // section and its root gets the marker.
@@ -29,7 +29,7 @@ const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'force'])
 if (flags.help || !rest[0] || !flags.out) fail('Usage: node place.mjs <capture folder> --out <components folder> [--as react|vue] [--prefix Landing] [--force]', flags.help ? 0 : 1)
 const capture = resolve(rest[0])
 const out = resolve(String(flags.out))
-if (!existsSync(join(capture, 'page.json'))) fail(`No page.json in ${capture} - run capture.mjs first.`)
+if (!existsSync(join(capture, 'page.json'))) fail(`No page.json in ${capture} - run fetch-page.mjs first.`)
 const page = JSON.parse(await readFile(join(capture, 'page.json'), 'utf8'))
 const prefix = typeof flags.prefix === 'string' ? flags.prefix : ''
 const target = page.framework === 'jsx' ? 'react' : page.framework === 'vue' ? 'vue' : String(flags.as || '').toLowerCase()
@@ -111,6 +111,6 @@ const lines = [
   ...placed.map(p => (p.wrapped ? `<${p.name} />` : `<div ${attr}="mm-wrap mm-wrap-${p.order}"><${p.name} /></div>`)),
   '',
   'Next: copy the assets to the public folder, run localize.mjs over this folder, add design/fonts.css to the global styles',
-  '(html captures already carry their font rules). The space between sections is not set: compare.mjs reports it.'
+  '(html captures already carry their font rules). The space between sections is not set: the score report lists it.'
 ]
 console.log(lines.join('\n'))

@@ -47,14 +47,14 @@ export function slugify (text, max = 40) {
 
 /**
  * The public path local assets are served from. Written without a leading
- * slash it is taken from the site root ("rebuild/" -> "/rebuild/"): Git Bash on
+ * slash it is taken from the site root ("clone/" -> "/clone/"): Git Bash on
  * Windows rewrites an argument that starts with a slash into a Windows path,
  * and that path would be written into the code. "./assets/" stays relative.
  */
 export function publicBase (raw) {
   let base = String(raw).replace(/\\/g, '/')
   if (/^[A-Za-z]:\//.test(base)) {
-    fail(`--base arrived as "${base}": the shell turned a path starting with "/" into a Windows path.\nWrite it without the leading slash (--base rebuild/). A base that does not start with "./" is taken from the site root.`)
+    fail(`--base arrived as "${base}": the shell turned a path starting with "/" into a Windows path.\nWrite it without the leading slash (--base clone/). A base that does not start with "./" is taken from the site root.`)
   }
   if (!/^(\.{1,2}\/|\/|https?:)/.test(base)) base = '/' + base
   return base.endsWith('/') ? base : base + '/'
@@ -69,7 +69,7 @@ function spellings (url) {
 
 /**
  * Point remote asset addresses at local copies. `map` is { remoteUrl: fileName },
- * `base` the public path the files are served from ("/rebuild/", "./assets/").
+ * `base` the public path the files are served from ("/clone/", "./assets/").
  * Longest addresses first, so one URL that is the start of another is not cut.
  */
 export function rewriteAssets (text, map, base) {

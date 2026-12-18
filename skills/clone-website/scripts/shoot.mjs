@@ -242,7 +242,7 @@ try {
   }, wanted)
 
   // Which sections does a script keep moving (a product demo that plays, a
-  // carousel)? Their picture is one frame of many, so compare.mjs does not
+  // carousel)? Their picture is one frame of many, so score.mjs does not
   // judge them by their pixels. The answer needs a second look at the page
   // with motion allowed (this shot asks sites for reduced motion, and many
   // then show a demo's last frame): each section is brought into view and

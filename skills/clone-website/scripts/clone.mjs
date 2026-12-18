@@ -1,0 +1,43 @@
+#!/usr/bin/env node
+// clone.mjs - a page to a measured plain HTML + CSS site, in one command.
+//
+//   node clone.mjs <url> --out <site folder> [--capture <dir>]
+//                  [--by-section] [--max-credits 200] [--theme dark] [--skip design,fonts,shot,media]
+//
+// The four steps a plain site needs, in order, with the paths filled in:
+//   fetch-page.mjs   the page as code, design file, fonts, assets and media
+//   measure.mjs live the live page as the reference, at 1440 and 390 px
+//   assemble.mjs     index.html, one stylesheet per section, local assets
+//   measure.mjs build  the score per section at both widths, and the behavior
+//
+// It stops at the first step that fails and passes its exit code on (4 = this
+// key has no whole-page access: run again with --by-section). For a React or
+// Vue project use the steps one by one: place.mjs takes assemble's place.
+import { spawnSync } from 'node:child_process'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { fail, parseArgs, slugify } from './lib.mjs'
+
+const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'by-section', 'fresh'])
+if (flags.help || !rest[0] || typeof flags.out !== 'string') {
+  fail('Usage: node clone.mjs <url> --out <site folder> [--capture <dir>] [--by-section] [--max-credits 200] [--theme dark] [--skip design,fonts,shot,media]', flags.help ? 0 : 1)
+}
+let pageUrl
+try { pageUrl = new URL(/^https?:\/\//i.test(rest[0]) ? rest[0] : `https://${rest[0]}`) } catch { fail(`Not a web address: ${rest[0]}`) }
+const site = resolve(flags.out)
+const cap = resolve(typeof flags.capture === 'string'
+  ? flags.capture
+  : join('.miromiro', slugify(pageUrl.hostname.replace(/^www\./, '') + (pageUrl.pathname.length > 1 ? '-' + pageUrl.pathname : ''), 60)))
+
+const step = (title, script, args) => {
+  console.log(`\n━━ ${title} ━━`)
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL(`./${script}`, import.meta.url)), ...args], { stdio: 'inherit' })
+  if (r.status !== 0) process.exit(r.status ?? 1)
+}
+const passed = ['max-credits', 'theme', 'skip'].flatMap(name => (typeof flags[name] === 'string' ? [`--${name}`, flags[name]] : []))
+
+step('1 of 4  Capture', 'fetch-page.mjs', [pageUrl.href, '--out', cap, ...passed, ...(flags['by-section'] ? ['--by-section'] : []), ...(flags.fresh ? ['--fresh'] : [])])
+step('2 of 4  The live page, as the reference', 'measure.mjs', ['live', cap])
+step('3 of 4  Build', 'assemble.mjs', [cap, '--out', site])
+step('4 of 4  Measure', 'measure.mjs', ['build', cap, join(site, 'index.html')])
+console.log(`\nSite: ${join(site, 'index.html')}\nCapture, shots and reports: ${cap}`)

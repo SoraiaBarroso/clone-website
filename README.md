@@ -12,8 +12,9 @@ npx skills add SoraiaBarroso/clone-website
 - Works with Claude Code, Cursor, Codex and other agents that read `SKILL.md` skills
 - Paste a URL: "Clone https://example.com in this Next.js project"
 - The page is captured with the [MiroMiro API](https://miromiro.app/api) in a real browser:
-  every section as React, Vue, Tailwind or HTML, with its breakpoints, hover states,
-  images and fonts
+  every section as React, Vue, Tailwind or HTML, with its breakpoints and hover states
+- The files come with it: images, videos, fonts, every icon as an SVG file, Lottie
+  animations, the favicon, and the site's design as a DESIGN.md
 - The build is measured against the live page at desktop and phone width, and the agent
   fixes the sections under the mark
 - 90% to 100% match on the first pass on the five pages below, before the agent fixes
@@ -22,14 +23,14 @@ npx skills add SoraiaBarroso/clone-website
 
 ![The live homepage of miromiro.app next to the build the skill made of it](docs/live-vs-build.jpg)
 
-The right-hand page is the rebuild, not a screenshot of the original. The headline shows a
+The right-hand page is the clone, not a screenshot of the original. The headline shows a
 different word because it rotates.
 
 ```
 you:    Clone https://example.com/pricing in this Next.js project.
 
-agent:  captures the page         15 sections as React components, the design file,
-                                   42 images and fonts, a picture of the live page
+agent:  captures the page         15 sections as code, the design file, 53 images and
+                                   fonts, 12 SVG icons, a picture of the live page
         builds it in your project  one component per section, assets served locally
         measures it                97% match at 1440 px, 14 of 15 sections over 90
         fixes the low ones         worst section first, measuring after each change
@@ -40,7 +41,7 @@ agent:  captures the page         15 sections as React components, the design fi
 
 ```mermaid
 flowchart LR
-    A[Paste a URL] --> B[Capture<br>every section as code,<br>images, fonts, design file]
+    A[Paste a URL] --> B[Capture<br>every section as code,<br>images, fonts, icons,<br>videos, design file]
     B --> C[Build<br>one component a section,<br>in your project]
     C --> D[Measure<br>live page vs build,<br>section by section]
     D --> E{Every section<br>at 90 or above?}
@@ -85,9 +86,9 @@ This skill removes the guessing:
 
 1. **Real code in.** MiroMiro opens the page in a real browser and returns every section
    as a component: Tailwind, React, Vue or plain HTML and CSS, with the values the page
-   really uses, its own breakpoints, hover and focus states, `@keyframes`, and the image
-   and font files. The code goes from the API to files on disk. It never passes through
-   the model, so nothing is retyped or summarized.
+   really uses, its own breakpoints, hover and focus states and `@keyframes`. The code
+   goes from the API to files on disk. It never passes through the model, so nothing is
+   retyped or summarized.
 2. **A measurement out.** A script shoots the live page and your build with the same
    Chrome at the same width, cuts both into sections, and scores each pair. For every
    section under the mark it says what is off (a missing container, a font that did not
@@ -98,6 +99,20 @@ This skill removes the guessing:
    and tabs, and scrolls both pages, then lists what the live page does that the build
    does not: "5 elements fade in on scroll, 0 in the build", "clicking the accordion does
    nothing". The agent wires what the page needs and runs it again.
+
+### What comes with the code
+
+One capture writes all of this to a folder in your project:
+
+| | |
+|---|---|
+| Sections | One file per section, in page order, as HTML + CSS, React, Vue or Tailwind |
+| Images, videos, fonts | Local copies of every file the code uses, and the `@font-face` rules |
+| Icons and logos | Each SVG of the page as its own `.svg` file |
+| Lottie animations | The animation files the page plays, ready for a Lottie player |
+| Page head | The favicon and the social preview image |
+| Design | A DESIGN.md with the site's colors, type scale, spacing and components |
+| Reference | The whole page as one HTML file, and a full-height picture of the live page |
 
 ### Measured, not promised
 
@@ -131,11 +146,19 @@ layouts start lower, and the report shows exactly where.
 
 ## Install
 
+Any agent that reads `SKILL.md` skills (Claude Code, Cursor, Codex and others):
+
 ```
 npx skills add SoraiaBarroso/clone-website
 ```
 
-or copy the `skills/clone-website` folder into your agent's skills folder
+Claude Code, as a plugin:
+
+```
+/plugin install clone-website --marketplace SoraiaBarroso/clone-website
+```
+
+Or copy the `skills/clone-website` folder into your agent's skills folder
 (`.claude/skills/` for Claude Code).
 
 You need:
@@ -155,8 +178,24 @@ Ask your agent, in a project or an empty folder:
 - "List the pages of our-old-site.com and tell me what a full migration would cost."
 
 The agent picks the capture format from your project (React + Tailwind, Vue + Tailwind,
-Tailwind markup, or plain HTML and CSS), builds the page, runs the compare loop at desktop
+Tailwind markup, or plain HTML and CSS), builds the page, runs the measure loop at desktop
 and phone width, and ends with the measured match and a list of what is left.
+
+### Without an agent
+
+One command clones a page into a plain HTML and CSS site and prints the scores:
+
+```
+cd skills/clone-website/scripts && npm install
+node clone.mjs https://example.com --out site
+```
+
+```
+Summary
+  1440 px: 97% match, 14 of 15 sections at or above 90
+  390 px: 94% match, 14 of 15 sections at or above 90
+  behavior: 44 of 60 checks match the live page
+```
 
 ## What a run costs
 
@@ -166,7 +205,8 @@ In MiroMiro credits, per page:
 |---|---|
 | Whole page as code (paid plans and credit packs) | 30 |
 | One section at a time (works on a free key) | 10 per section |
-| DESIGN.md, fonts, live-page picture (optional) | 20 + 5 + 6 |
+| DESIGN.md, fonts, image list and live-page picture (optional) | 20 + 5 + 6 |
+| SVG files, videos and Lottie animations (optional) | 5 |
 | Listing a site's pages | 0 |
 
 The same page in the same format within a day is not charged twice. On a free key the
@@ -181,34 +221,62 @@ skills/clone-website/
   references/build.md           building in a framework project
   references/reading-the-report.md   the score, and differences that are not defects
   references/api.md             the API calls, costs and errors
-  scripts/capture.mjs           page -> code, design file, fonts, assets, on disk
-  scripts/shoot.mjs             full-height picture + where each section sits
-  scripts/probe.mjs             what the page does: scroll, hover, click, loops
+  references/scripts.md         every script and its options
+  scripts/clone.mjs             all of it in one command, for a plain HTML site
+  scripts/fetch-page.mjs        page -> code, design file, fonts, assets and media, on disk
+  scripts/measure.mjs           the live page as reference, then the build against it
   scripts/assemble.mjs          a plain HTML + CSS starting build
   scripts/place.mjs             the sections as React or Vue components
   scripts/localize.mjs          point the build at local copies of the assets
-  scripts/compare.mjs           live vs build, section by section, with pictures
+  scripts/shoot.mjs             full-height picture + where each section sits
+  scripts/score.mjs             live vs build, section by section, with pictures
+  scripts/behavior.mjs          what the page does: scroll, hover, click, loops
 ```
 
-The scripts also work by hand:
+The steps also run one at a time:
 
 ```
-node scripts/capture.mjs https://example.com
-node scripts/shoot.mjs https://example.com --sections .miromiro/example-com/page.json --out .miromiro/example-com/shots/live-1440
+node scripts/fetch-page.mjs https://example.com
+node scripts/measure.mjs live .miromiro/example-com
 node scripts/assemble.mjs .miromiro/example-com --out site
-node scripts/shoot.mjs site/index.html --out .miromiro/example-com/shots/build-1440
-node scripts/compare.mjs --ref .miromiro/example-com/shots/live-1440 --build .miromiro/example-com/shots/build-1440
+node scripts/measure.mjs build .miromiro/example-com site/index.html
 ```
+
+## Questions
+
+**Is it free?** The skill is free and MIT licensed. It calls the MiroMiro API, which has a
+free key with 300 credits a month. A page of 6 to 12 sections fits in that when captured
+section by section. Whole-page capture in one call is part of the paid plans and credit
+packs.
+
+**Which agents does it work with?** Any agent that reads `SKILL.md` skills and can run
+shell commands. The scripts are plain Node with one dependency, so they run the same in
+all of them.
+
+**Which stacks can it build in?** Plain HTML and CSS, React and Vue have their own script.
+Astro, Svelte and server templates take the same section files by hand; the skill tells
+the agent how.
+
+**How is this different from cloning from a screenshot?** A screenshot gives the model a
+picture to imitate. This gives it the page's code, then checks the result with a
+measurement instead of the model's own opinion.
+
+**Does it copy the JavaScript?** No. You get markup, styles and files. Menus, tabs,
+carousels and forms are wired by the agent in your framework, and the behavior check
+lists which ones the page needs.
+
+**Can I clone any site?** Sites behind a login and sites that refuse automated browsers
+cannot be captured. For a site you do not own, see the last section.
 
 ## What it does not do
 
 - **Behavior for free.** You get markup and styles, with hover and focus states. Menus,
   tabs, carousels and forms are wired by the agent afterwards, in your framework; the
-  probe tells it which ones.
+  behavior check tells it which ones.
 - **Pages behind a login**, and sites that refuse automated browsers.
-- **Canvas and WebGL scenes**, and video content: they are not code.
+- **Canvas and WebGL scenes**: they are not code and not files.
 - **Animations in motion.** Looping CSS animations come along; entrance and scroll effects
-  arrive in their final, visible state.
+  arrive in their final, visible state. Lottie animations come as files to play.
 - **Pixel-identical output.** The score tells you how close a section is; it does not
   promise 100.
 
@@ -216,7 +284,7 @@ node scripts/compare.mjs --ref .miromiro/example-com/shots/live-1440 --build .mi
 
 The layout and the code structure are yours to learn from and build on. The text, logos,
 images and font files of a page belong to its owner. Use this for sites you own or are
-licensed to use (a migration, a client project), or for study. If you rebuild someone
+licensed to use (a migration, a client project), or for study. If you clone someone
 else's page to ship your own, replace the copy, the images, the logo and the fonts.
 
 ## License

@@ -1,0 +1,16 @@
+{
+  "name": "clone-website",
+  "owner": {
+    "name": "MiroMiro"
+  },
+  "plugins": [
+    {
+      "name": "clone-website",
+      "source": "./",
+      "description": "Clone a live web page into your own stack from its real code, then measure the build against the live page and fix what differs."
+    }
+  ],
+  "metadata": {
+    "description": "clone-website: a free skill that clones a page with the MiroMiro API and measures the result."
+  }
+}

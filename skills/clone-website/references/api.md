@@ -1,8 +1,8 @@
 # The MiroMiro API calls behind the scripts
 
 Base address: `https://miromiro.app/api/v1`. Every call is a GET with the page address in
-`url` and the key in an `Authorization: Bearer` header. `capture.mjs` makes all of these
-for you; this page is for when you need one call by hand (one more section, another
+`url` and the key in an `Authorization: Bearer` header. `fetch-page.mjs` makes all of
+these for you; this page is for when you need one call by hand (one more section, another
 format) or have to explain a cost or an error.
 
 | Call | What it returns | Credits |
@@ -14,7 +14,8 @@ format) or have to explain a cost or an error.
 | `/extract` | Every design token, raw (colors, type, spacing, radii, shadows) | 10 |
 | `/brand` | Logo, color roles, fonts, title and description | 10 |
 | `/fonts` | Font families and files | 5 |
-| `/images`, `/svg`, `/videos` | The media a page uses, as addresses | 1 each |
+| `/images`, `/svg`, `/videos`, `/audio` | The media a page uses: addresses, and inline SVG as code | 1 each |
+| `/lottie` | The Lottie animation files a page plays | 3 |
 
 Parameters shared by `/code` and `/site/page`:
 
@@ -34,6 +35,10 @@ Good to know:
 - Add `render=true&screenshot=full` to any call for a full-height picture of the live
   page, 1440 px wide (5 more credits; the address works for 7 days). The script gets its
   picture from `/images` this way.
+- The media calls read the page's HTML and load it in a browser by themselves when that
+  is not enough (`usage.autoRender` says so). `render=true` forces the browser, for media
+  that only load on scroll. Audio is not part of a capture: call `/audio` by hand when a
+  page has a player.
 - `previewUrl` and `pagePreviewUrl` are pages that show a result rendered. They are
   unlisted and expire after 30 days. `pagePreviewUrl` with `?download=1` is the whole page
   as one HTML file: that is `reference.html`.

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Clone a website"
+  short_description: "Clone a page from its real code, then measure it against the live page"
+  brand_color: "#6366F1"
+  default_prompt: "Use $clone-website to clone this URL in this project, measure the build against the live page at desktop and phone width, and fix the sections under the mark."

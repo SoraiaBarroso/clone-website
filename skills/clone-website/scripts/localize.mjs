@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // localize.mjs - point the build at local copies of the captured images, videos and fonts.
 //
-//   node localize.mjs --map <capture>/assets/assets.json --base rebuild/ <file or folder>...
+//   node localize.mjs --map <capture>/assets/assets.json --base clone/ <file or folder>...
 //
 // Every remote address listed in assets.json is replaced, in place, by
-// <base><file name>. --base rebuild/ means "/rebuild/ from the site root"
+// <base><file name>. --base clone/ means "/clone/ from the site root"
 // (written without the first slash, which Git Bash on Windows would turn into
 // a Windows path); --base ./assets/ stays relative. Copy
 // <capture>/assets/files/* to the folder the base is served from first
-// (public/rebuild/ in Next, Vite, Nuxt and Astro). It only touches addresses
+// (public/clone/ in Next, Vite, Nuxt and Astro). It only touches addresses
 // that are still remote, so it is safe to run again after adding sections;
 // it cannot undo a wrong base, so check the first run's output.
 import { readFile, writeFile, readdir, stat } from 'node:fs/promises'
@@ -16,7 +16,7 @@ import { join, resolve } from 'node:path'
 import { fail, parseArgs, publicBase, rewriteAssets } from './lib.mjs'
 
 const { flags, rest } = parseArgs(process.argv.slice(2), ['help'])
-if (flags.help || !flags.map || !flags.base || !rest.length) fail('Usage: node localize.mjs --map <capture>/assets/assets.json --base rebuild/ <file or folder>...', flags.help ? 0 : 1)
+if (flags.help || !flags.map || !flags.base || !rest.length) fail('Usage: node localize.mjs --map <capture>/assets/assets.json --base clone/ <file or folder>...', flags.help ? 0 : 1)
 
 const map = JSON.parse(await readFile(String(flags.map), 'utf8'))
 const base = publicBase(flags.base)

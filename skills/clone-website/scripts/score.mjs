@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// compare.mjs - how close is the build to the live page, section by section.
+// score.mjs - how close is the build to the live page, section by section.
 //
-//   node compare.mjs --ref <shot> --build <shot> [--out <dir>] [--pass 90] [--all] [--zoom <order>]
+//   node score.mjs --ref <shot> --build <shot> [--out <dir>] [--pass 90] [--all] [--zoom <order>]
 //
 // <shot> is what shoot.mjs wrote, named without its extension (it reads the
 // .png and the .json). Sections are paired by their order number and compared
@@ -21,7 +21,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fail, launchBrowser, parseArgs, slugify } from './lib.mjs'
 
 const { flags } = parseArgs(process.argv.slice(2), ['help', 'all'])
-if (flags.help || !flags.ref || !flags.build) fail('Usage: node compare.mjs --ref <shot> --build <shot> [--out <dir>] [--pass 90] [--all]', flags.help ? 0 : 1)
+if (flags.help || !flags.ref || !flags.build) fail('Usage: node score.mjs --ref <shot> --build <shot> [--out <dir>] [--pass 90] [--all] [--zoom <order>]', flags.help ? 0 : 1)
 const passMark = Math.max(1, Math.min(100, Number(flags.pass || 90)))
 const zoomOrder = flags.zoom !== undefined && flags.zoom !== true ? Number(flags.zoom) : null
 

@@ -1,4 +1,4 @@
-# Reading the compare report
+# Reading the score report
 
 ## What is compared
 
@@ -6,7 +6,7 @@
 motion on, the page scrolled through slowly so lazy images load and scroll-in effects run,
 finite animations at their last frame and looping ones stopped on their first.
 
-`compare.mjs` pairs sections by order number and compares them as full-width strips, the
+`score.mjs` pairs sections by order number and compares them as full-width strips, the
 live section against the build's section, top aligned. Because each section is cut out by
 its own position, a section that is 200 px too tall lowers its own score and nothing else.
 
@@ -57,7 +57,7 @@ Magenta blocks mean something is missing, extra, or in another color. The three 
 share about 1,600 px, so a wide section is shown at roughly a third of its size.
 `--zoom <order>` adds `NN-name.zoom.png`: the 400 px of that section that differ most, at
 full size, live above build above the difference. Pictures from earlier runs are deleted
-on every run, so a picture in the folder is always from the last compare.
+on every run, so a picture in the folder is always from the last measurement.
 
 **A few pixels of drift.** Sections are compared top aligned. If something near the top
 of a section is 6 px taller in the build, everything below it sits 6 px lower and shows
@@ -102,7 +102,8 @@ reason in your report and move on:
 - **Pages taller than 16,000 px.** The picture stops there; sections below it are not
   compared. Phone-width shots of long pages hit this.
 - **A live section reported invisible.** Its fade-in never ran in the reference shot, so
-  the reference shows nothing there. Shoot the live page again with `--wait 2000`.
+  the reference shows nothing there. `measure.mjs live` retries once by itself; if it is
+  still invisible, run it again with `--wait 4000`.
 
 Do not tune the build to reproduce one frame of an animation or a timer's value.
 
