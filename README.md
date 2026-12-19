@@ -189,7 +189,7 @@ is far under the desktop one (shopify.com, figma.com, railway.com), the cause is
 spacing the live page sets through a variable that changes with the window: the capture
 holds its desktop value, and the report names the section and the difference.
 
-Five pages are not a benchmark. Pages with canvas scenes, heavy scripted motion or unusual
+Pages with canvas scenes, heavy scripted motion or unusual
 layouts start lower, and the report shows exactly where.
 
 ## Install
@@ -211,7 +211,7 @@ Or copy the `skills/clone-website` folder into your agent's skills folder
 
 You need:
 
-- **Node 18 or newer** and **Google Chrome** (the scripts drive the Chrome already on
+- **Node 18 or newer** and **Google Chrome** or Edge (the scripts drive the browser already on
   your machine through `playwright-core`; no browser is fetched).
 - **A MiroMiro API key** in `MIROMIRO_API_KEY`. A key is free, 300 credits a month, no
   card: https://miromiro.app/api/onboarding
