@@ -23,7 +23,8 @@ npx skills add SoraiaBarroso/clone-website
   the build until each one opens the same way
 - Close from the first pass: on 24 well-known homepages the middle result is an 89% match
   at desktop width, before the agent fixes anything
-- Free and open source. A free API key runs it
+- Works in the Claude app too: with the [MiroMiro plugin](https://claude.ai/plugins/id/32ade7f0-310f-4a81-8423-3f831ffba859%40anthropic-plugin-directory) no API key is needed
+- Free and open source. The plugin or a free API key runs it
 
 ![The live homepage of miromiro.app next to the build the skill made of it](docs/live-vs-build.jpg)
 
@@ -159,6 +160,15 @@ Claude Code, as a plugin:
 /plugin install clone-website --marketplace SoraiaBarroso/clone-website
 ```
 
+The Claude app (claude.ai and desktop):
+
+1. Add the [MiroMiro plugin](https://claude.ai/plugins/id/32ade7f0-310f-4a81-8423-3f831ffba859%40anthropic-plugin-directory).
+   It reads the page, so there is no API key to set up.
+2. Paste this repository's link in a chat and ask Claude to install the skill. It gives you
+   a file to save as a skill.
+3. Ask: "Clone https://example.com with the clone-website skill." Code execution has to be
+   on, and its network access has to allow miromiro.app and the page you clone.
+
 Or copy the `skills/clone-website` folder into your agent's skills folder
 (`.claude/skills/` for Claude Code).
 
@@ -166,8 +176,8 @@ You need:
 
 - **Node 18 or newer** and **Google Chrome** or Edge (the scripts drive the browser already on
   your machine through `playwright-core`; no browser is fetched).
-- **A MiroMiro API key** in `MIROMIRO_API_KEY`. A key is free, 300 credits a month, no
-  card: https://miromiro.app/api/onboarding
+- **The MiroMiro plugin or connector**, or **an API key** in `MIROMIRO_API_KEY`. A key is
+  free, 300 credits a month, no card: https://miromiro.app/api/onboarding
 
 ## Use
 
@@ -229,6 +239,7 @@ skills/clone-website/
   references/scripts.md         every script and its options
   scripts/clone.mjs             all of it in one command, for a plain HTML site
   scripts/fetch-page.mjs        page -> code, design file, fonts, assets and media, on disk
+  scripts/preview.mjs           reads a page back from a MiroMiro preview link (no key)
   scripts/measure.mjs           the live page as reference, then the build against it
   scripts/assemble.mjs          a plain HTML + CSS starting build
   scripts/place.mjs             the sections as React or Vue components
@@ -253,6 +264,9 @@ node scripts/measure.mjs build .miromiro/example-com site/index.html
 free key with 300 credits a month. A page of 6 to 12 sections fits in that when captured
 section by section. Whole-page capture in one call is part of the paid plans and credit
 packs.
+
+**Do I need an API key?** Not where the MiroMiro plugin or connector is connected. The
+plugin reads the page, and the skill takes the code from the preview link it returns.
 
 **Which agents does it work with?** Any agent that reads `SKILL.md` skills and can run
 shell commands. The scripts are plain Node with one dependency, so they run the same in

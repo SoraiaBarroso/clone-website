@@ -7,6 +7,7 @@ the live page. Every script prints its usage with `--help`. `<cap>` is the captu
 | Script | What it does | Needs Chrome |
 |---|---|---|
 | `clone.mjs <url> --out <folder>` | Steps 1 to 4 into a plain HTML and CSS site | yes |
+| `fetch-page.mjs <url> --from <link>` | The same folder from a MiroMiro preview link, without a key | no |
 | `fetch-page.mjs <url>` | The page as code, design file, fonts, assets and media | no |
 | `measure.mjs live <cap>` | Live page: shots at 1440 and 390 px, and its behavior | yes |
 | `measure.mjs build <cap> <build>` | Build: shots, scores at both widths, behavior against live (`--only behavior` for the wiring loop) | yes |
@@ -24,8 +25,19 @@ node fetch-page.mjs <url> [--framework html|tailwind|jsx|vue] [--out <dir>] [--t
                           [--by-section] [--fresh] [--max-credits 200]
                           [--skip design,fonts,shot,media,assets] [--asset-base clone/]
                           [--tokens css|tailwind|dtcg|json]
+node fetch-page.mjs <url> --from <pagePreviewUrl | page.html> [--sections <file.json>] [--out <dir>]
 node fetch-page.mjs <site> --list
 ```
+
+- `--from`: no key. Reads a page that was captured with the MiroMiro tools from its
+  `pagePreviewUrl`, or from the file that page's "Download HTML" button saves, and writes
+  the same folder: sections, fonts, assets, `reference.html`, and the icons, pictures,
+  videos and Lottie files the code names. Always `html`. The design file and the audio
+  come from the tools.
+- `--sections`: where each section sits on the live page, for a preview that does not say
+  so itself. The `sections` list of an `extract_code` result (`order`, `label`,
+  `selector`), or just the selectors in page order. An entry whose section is not in the
+  preview is reported as `skipped`.
 
 - `--by-section`: one call per section (10 credits each). The route for a free key.
 - `--max-credits`: the most a `--by-section` run, or the sections past the 14th, may spend.

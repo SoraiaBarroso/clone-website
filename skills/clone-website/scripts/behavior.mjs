@@ -81,8 +81,15 @@ try {
         for (const [order, els] of [...byOrder].sort((a, b) => a[0] - b[0])) groups.push({ order, els })
       } else {
         const wrap = document.body.children.length === 1 ? document.body.firstElementChild : document.body
+        // Each of those blocks is MiroMiro's own box around a section. The section is
+        // what is inside: the box also holds its margins, which are not its height.
+        const inner = (el) => {
+          const own = el.tagName === 'DIV' && (el.classList.contains('mm-overlay') || (el.style.display === 'flow-root' && el.attributes.length <= 2))
+          const within = own ? [...el.children].filter(x => !/^(script|style|link|template)$/i.test(x.tagName)) : []
+          return within.length ? within : [el]
+        }
         const kids = [...wrap.children].filter(el => !/^(script|style|link|template)$/i.test(el.tagName))
-        kids.forEach((el, i) => groups.push({ order: i + 1, els: [el] }))
+        kids.forEach((el, i) => groups.push({ order: i + 1, els: inner(el) }))
       }
     }
     // The innermost section wins: a sticky header often sits inside the hero's box.

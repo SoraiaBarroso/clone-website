@@ -52,6 +52,7 @@ const pass = (name, value) => (value !== undefined && value !== true ? [`--${nam
 if (mode === 'live') {
   const useReference = !!flags.reference
   if (useReference && !existsSync(join(cap, 'reference.html'))) fail(`No reference.html in ${cap}.`)
+  if (!useReference && !manifest.sections?.some(s => s.selector)) fail('This capture has no selectors, so its sections cannot be found on the live page. Run fetch-page.mjs again with --sections <file.json> (the `sections` list of the MiroMiro result), or add --reference to measure against MiroMiro\'s copy of the page.')
   const target = useReference ? join(cap, 'reference.html') : manifest.url
   const common = [...(useReference ? [] : ['--sections', manifestPath]), ...pass('wait', flags.wait), ...(flags['no-watch'] ? ['--no-watch'] : [])]
   const shoot = w => run('shoot.mjs', [target, '--width', w, '--out', shots(`live-${w}`), ...common, ...lang])

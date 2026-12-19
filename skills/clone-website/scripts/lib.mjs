@@ -8,6 +8,8 @@ import { createRequire } from 'node:module'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+export const VERSION = '0.6.0'
+
 export const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 /** A path said as briefly as it can be: from the folder the command runs in, forward slashes. */
@@ -154,7 +156,8 @@ export async function loadChromium () {
 
 /**
  * The Chrome that is installed on the machine, sandbox on. Edge is the
- * stand-in on a Windows machine without Chrome.
+ * stand-in on a Windows machine without Chrome, and Playwright's own Chromium
+ * where a container has that and nothing else.
  *
  * Scrollbars take no room: a page that forces one (overflow-y: scroll on the
  * root) is otherwise laid out 15 px narrower than a build that does not, and
@@ -163,8 +166,18 @@ export async function loadChromium () {
 export async function launchBrowser () {
   const chromium = await loadChromium()
   let lastError
-  for (const channel of ['chrome', 'msedge']) {
-    try { return await chromium.launch({ channel, chromiumSandbox: true, args: ['--hide-scrollbars'] }) } catch (e) { lastError = e }
+  for (const channel of ['chrome', 'msedge', 'chromium']) {
+    try { return await chromium.launch({ channel, chromiumSandbox: true, args: ['--hide-scrollbars'] }) } catch (e) { if (!lastError || !/not found|doesn't exist/i.test(String(e?.message))) lastError = e }
+  }
+  // A cloud container runs commands as root, and Chrome keeps its sandbox only for an ordinary user.
+  if (process.platform === 'linux' && process.getuid?.() === 0) {
+    fail(`Chrome does not start as root. Run this command as an ordinary user, in a folder that user owns:
+
+  useradd -m clone; cp -r <skill folder> <capture folder> <site folder> /home/clone/; chown -R clone /home/clone
+  su clone -c "cd ~ && node <the same command, with the paths under /home/clone>"
+
+If that does not start it either, this machine cannot take the pictures. The build still works without them (assemble.mjs --no-tune): hand it over with the MiroMiro preview link and say that the match was not measured.
+(${String(lastError?.message || lastError).split('\n')[0]})`, 3)
   }
   fail(`Could not start Chrome or Edge: ${String(lastError?.message || lastError).split('\n')[0]}\nInstall Google Chrome, then run this again.`, 3)
 }

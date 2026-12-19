@@ -2,7 +2,8 @@
 
 Base address: `https://miromiro.app/api/v1`. Every call is a GET with the page address in
 `url` and the key in an `Authorization: Bearer` header. `fetch-page.mjs` makes all of
-these for you; this page is for when you need one call by hand (one more section, another
+these for you (with `--from` it makes none: the MiroMiro tools did, and it reads their
+preview link); this page is for when you need one call by hand (one more section, another
 format) or have to explain a cost or an error.
 
 | Call | What it returns | Credits |
