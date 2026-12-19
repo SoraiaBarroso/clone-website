@@ -4,7 +4,7 @@ description: Clone a live web page into the user's own stack from its real code,
 license: MIT
 compatibility: Needs a shell, Node 18 or newer, Google Chrome (or Edge) and a MiroMiro API key in MIROMIRO_API_KEY. A key is free.
 homepage: https://miromiro.app/api/clone-website
-metadata: {"version": "0.5.0", "openclaw": {"emoji": "🪞", "homepage": "https://miromiro.app/api/clone-website", "primaryEnv": "MIROMIRO_API_KEY", "requires": {"bins": ["node"]}}}
+metadata: {"version": "0.5.1", "openclaw": {"emoji": "🪞", "homepage": "https://miromiro.app/api/clone-website", "primaryEnv": "MIROMIRO_API_KEY", "requires": {"bins": ["node"]}}}
 ---
 
 # Clone a page from its real code, then measure it
@@ -24,7 +24,7 @@ It splits the work between what an API can read and what an agent can do:
   page (the menu that opens, the accordion, the tabs). Then you measure again.
 
 So the skill is two loops, one after the other: fix how it looks until the sections are
-at the mark, then wire what it does until the working parts match.
+at the mark, then wire what it does until the interactive controls match.
 
 Two rules follow, and most of this file is their consequences:
 
@@ -59,6 +59,12 @@ node <skill>/scripts/clone.mjs <url> --out <folder>
 It takes 3 to 8 minutes, most of it Chrome shooting the pages. Give the command that
 long (a timeout of 10 minutes) or run it in the background. If it is cut short, nothing
 is lost: run the remaining steps one by one.
+
+The one-command runner stops before measuring or building if the capture manifest is
+`partial`: a part of the page is not in it (sections still pending, left out by the
+credit cap, failed, empty, or cut at 1,500 elements). Review them and recapture, or pass
+`--allow-partial` to build from what was captured. A file that would not download does
+not make a capture partial: it is listed in the notes.
 
 ## Before the first command
 
@@ -95,6 +101,9 @@ node <skill>/scripts/fetch-page.mjs <url>
 It writes `.miromiro/<site>/` in the current folder:
 
 - `page.json`: the manifest. Sections in page order, their files and sizes. Read this.
+  `status` is `complete` or `partial`; resolve `pending`, `skipped`, `failed`, `empty` and
+  `truncated` entries before describing the capture as complete. Keep the API's section
+  order even when some earlier sections could not be captured.
 - `sections/NN-name.html` and `.css`: one section each, exactly as returned.
 - `reference.html`: the whole page as MiroMiro assembled it, one self-contained file.
 - `design/DESIGN.md`: colors, type, spacing and components, for the project's theme.
@@ -151,7 +160,7 @@ sits, and what it contains: text, images, fonts, heading style) and records what
 does: what fades in on scroll, which animations loop, what stays pinned, what each button
 does on hover. It also opens every accordion item, tab and menu, the phone menu included,
 and keeps what each one showed: the text, a menu's links, and a picture of it open. It
-uses the Chrome installed on the machine. The first run may say that `playwright-core`
+uses the Chrome installed on the machine (Edge where there is no Chrome), with the browser sandbox on. The first run may say that `playwright-core`
 is missing and print the one command that adds it.
 
 Do this before building: the build step reads the live measurements. The shot also watches
@@ -239,8 +248,11 @@ the differing pixels in magenta. A short failing section, and the worst one, als
 `NN-name.zoom.png`: the most different part at full size. Under "Whole page" it lists
 what no single section shows: sideways scroll, failed requests, a font the live page
 loads from a file and the build does not, a text setting the live page puts on its root,
-the space between two sections. Under "Over the mark, but look at" it lists sections
-that pass and still have text nobody can see: fix those too.
+the space between two sections. Under "Over the mark, but check content and visibility"
+it lists passing sections with missing, extra-hidden or transparent text; fix or explain
+those differences too. For sections over 5,000 px tall, the score scans the full visible
+shared height in chunks; the side-by-side picture shows its first 5,000 px, and the zoom
+shows the most different band.
 
 Two marks in the table are not failures. `~ moves`: the live shot saw that section
 moving, it is under the mark, and its height is within 1% of the live one, so it is left
@@ -275,19 +287,19 @@ the build to match one frame of an animation.
 ## 5. The behavior: wire, check, wire again
 
 The capture is markup and styles. Hover, focus and pressed states and looping CSS
-animations come with it. What a script did on the live page does not: menus that open,
-accordions, tabs, carousels, forms, fade-ins on scroll. Writing those is your part, and
-it is a loop like step 4:
+animations come with it. The check exercises menus, accordions and tabs. It only counts
+carousels, forms, videos and embeds; it does not operate them. Wiring interactive controls
+is your part, and it is a loop like step 4:
 
 ```
 node <skill>/scripts/measure.mjs build <cap> <build url or index.html> --only behavior
 ```
 
-It takes about a minute and prints two lists.
+It takes about a minute and prints three lists.
 
-**Working parts** are what a visitor operates: accordions, tabs, menus (the phone menu
-is tested at 390 px), carousels, forms, videos, embeds. Every line under "Wire these" is
-one thing to build, and it says what the live page did:
+**Interactive controls** are accordions, tabs and menus (the phone menu is tested at
+390 px). Their state and visible response are exercised by the check. Lines under
+"Wire these" identify an interaction that still needs implementation:
 
 ```
 01: 4 of 4 menus do not open as on the live page: "Features" (on hover, the live page
@@ -310,8 +322,12 @@ one thing to build, and it says what the live page did:
    menu has to show the links. A flag that flips with nothing shown
    is reported as such. Then open `<cap>/shots/build-behavior-open/` next to
    `live-behavior-open/` and compare how each one looks open: no score covers that.
-4. Repeat until the list says `all N match the live page`, or three tries have not
+4. Repeat until the interaction list says `all N match the live page`, or three tries have not
    changed a line. Then report that part as not wired.
+
+**Presence only** checks count carousels, forms, videos and embeds. They are not operated,
+submitted, or played, so a matching count does not prove that they work. Test them by hand
+and ask before wiring any form submission.
 
 **Effects** are how the page moves: scroll-in, looping animations, pinned elements,
 hover. The page is complete without them, and the capture has every element in its
@@ -369,8 +385,9 @@ Tell the user, in this order:
 - the match at 1440 and at 390 px, and how many sections reached the mark (the summary
   lines of the last full run);
 - each section that did not, with the reason (yours, or one of the known sources of noise);
-- working parts: how many work as on the live page, what you wired, and what is left;
-  effects: how many match, and that the rest are optional;
+- interactive controls: how many passed the interaction check, what you wired, and what is left;
+- presence-only items: which carousels, forms, videos and embeds were counted but not operated;
+- effects: how many match, and that the rest are optional;
 - what is not carried over: anything behind a login, the motion of canvas and WebGL
   scenes (a still stands in), sections
   past what was captured, where the links lead;

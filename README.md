@@ -242,7 +242,8 @@ node clone.mjs https://example.com --out site
 Summary
   1440 px: 100% match, 15 of 15 sections at or above 90
   390 px: 99% match, 14 of 14 sections at or above 90
-  working parts (accordions, tabs, menus, forms): 0 of 3 work as on the live page  <- wire the rest
+  interactive controls (accordions, tabs, menus): 0 of 3 passed the interaction check  <- wire the rest
+  feature presence only (carousels, forms, videos, embeds): 1 of 1 present; behavior not tested
   effects (scroll-in, loops, hover): 39 of 54 match (optional)
 ```
 

@@ -1,6 +1,9 @@
 // Shared helpers for the clone-website scripts. Node 18+, no dependencies.
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { createServer } from 'node:http'
+import http, { createServer } from 'node:http'
+import https from 'node:https'
+import { lookup as dnsLookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
 import { createRequire } from 'node:module'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -273,4 +276,79 @@ export async function openTarget (arg) {
   server.unref()
   const name = statSync(file).isDirectory() ? '' : basename(file)
   return { url: `http://127.0.0.1:${server.address().port}/${encodeURIComponent(name)}`, shown: short(file), close: () => server.close() }
+}
+
+// ── Downloads of files a captured page names ─────────────────────────────────
+export const MAX_REMOTE_BYTES = 40 * 1024 * 1024
+const MAX_REDIRECTS = 5
+
+// Asset URLs come from the captured page, which is not trusted: this process
+// must not be made to fetch loopback, private-network or metadata hosts. A
+// name is checked where it resolves (validatedLookup, the address the socket
+// then uses); an address written as a number never reaches that lookup, so it
+// is checked from the URL. Every redirect is checked the same way.
+export function publicAddress (address) {
+  if (isIP(address) === 4) {
+    const n = address.split('.').reduce((value, part) => value * 256 + Number(part), 0)
+    const ranges = [[0, 8], [0x0a000000, 8], [0x64400000, 10], [0x7f000000, 8], [0xa9fe0000, 16], [0xac100000, 12], [0xc0000000, 24], [0xc0000200, 24], [0xc0586300, 24], [0xc0a80000, 16], [0xc6120000, 15], [0xc6336400, 24], [0xcb007100, 24], [0xe0000000, 4], [0xf0000000, 4]]
+    return !ranges.some(([base, bits]) => Math.floor(n / 2 ** (32 - bits)) === Math.floor(base / 2 ** (32 - bits)))
+  }
+  if (isIP(address) !== 6) return false
+  const value = address.toLowerCase().split('%')[0]
+  const mapped = value.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)
+  if (mapped) return publicAddress(mapped[1])
+  const hexMapped = value.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
+  if (hexMapped) { const hi = parseInt(hexMapped[1], 16); const lo = parseInt(hexMapped[2], 16); return publicAddress(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`) }
+  const secondHextet = Number.parseInt(value.split(':')[1] || '0', 16)
+  const reserved2001 = value.startsWith('2001:') && Number.isFinite(secondHextet) && secondHextet <= 0x01ff
+  // Only global-unicast IPv6 (2000::/3) is eligible. Reject special-use
+  // blocks inside it as well as local, link-local, multicast and mapped forms.
+  return (/^2[0-9a-f]{3}:/.test(value) || /^3[0-9a-f]{3}:/.test(value)) &&
+    !reserved2001 && !/^2001:db8:/.test(value) && !/^2002:/.test(value) && !/^3fff:/.test(value)
+}
+
+function validatedLookup (hostname, options, callback) {
+  if (typeof options === 'function') { callback = options; options = {} }
+  dnsLookup(hostname, { all: true, verbatim: true }).then(records => {
+    if (!records.length || records.some(record => !publicAddress(record.address))) throw new Error(`Blocked non-public address for ${hostname}`)
+    if (options?.all) callback(null, records)
+    else callback(null, records[0].address, records[0].family)
+  }).catch(callback)
+}
+
+export async function safeRequest (input, { timeoutMs = 30000, headers = {}, redirects = 0, originalScheme } = {}) {
+  const url = new URL(input)
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Only public HTTP(S) asset URLs are allowed')
+  if (originalScheme === 'https:' && url.protocol !== 'https:') throw new Error('Refusing an HTTPS-to-HTTP redirect')
+  // The URL parser has already turned 2130706433, 0x7f.1 and the like into dotted form.
+  const literal = url.hostname.replace(/^\[|\]$/g, '')
+  if (isIP(literal) && !publicAddress(literal)) throw new Error(`Blocked non-public address ${literal}`)
+  const transport = url.protocol === 'https:' ? https : http
+  const response = await new Promise((resolveResponse, reject) => {
+    const req = transport.request(url, { method: 'GET', headers, lookup: validatedLookup }, resolveResponse)
+    const timer = setTimeout(() => req.destroy(new Error(`Request timed out after ${timeoutMs} ms`)), timeoutMs)
+    req.once('close', () => clearTimeout(timer))
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`Request timed out after ${timeoutMs} ms`)))
+    req.on('error', reject)
+    req.end()
+  })
+  if ([301, 302, 303, 307, 308].includes(response.statusCode) && response.headers.location) {
+    response.resume()
+    if (redirects >= MAX_REDIRECTS) throw new Error(`Too many redirects (maximum ${MAX_REDIRECTS})`)
+    return safeRequest(new URL(response.headers.location, url).href, { timeoutMs, headers, redirects: redirects + 1, originalScheme: originalScheme || url.protocol })
+  }
+  return response
+}
+
+export async function readLimited (response, limit = MAX_REMOTE_BYTES) {
+  const declared = Number(response.headers['content-length'] || 0)
+  if (declared > limit) { response.destroy(); throw new Error(`over ${Math.floor(limit / 1024 / 1024)} MB`) }
+  const chunks = []
+  let size = 0
+  for await (const chunk of response) {
+    size += chunk.length
+    if (size > limit) { response.destroy(); throw new Error(`over ${Math.floor(limit / 1024 / 1024)} MB`) }
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks, size)
 }

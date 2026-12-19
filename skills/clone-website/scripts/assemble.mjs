@@ -27,7 +27,7 @@ import { existsSync } from 'node:fs'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { fail, inheritedTextRule, parseArgs, rewriteAssets, scopeCss, short } from './lib.mjs'
+import { fail, inheritedTextRule, parseArgs, readLimited, rewriteAssets, safeRequest, scopeCss, short } from './lib.mjs'
 
 const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'no-tune'])
 if (flags.help || !rest[0] || !flags.out) fail('Usage: node assemble.mjs <capture folder> --out <site folder> [--title "..."]', flags.help ? 0 : 1)
@@ -228,11 +228,12 @@ const fetched = async (url) => {
   try {
     const u = new URL(url)
     if (!/^https?:$/.test(u.protocol)) return null
-    const res = await fetch(u, { signal: AbortSignal.timeout(8000), redirect: 'follow' })
-    const kind = res.headers.get('content-type') || ''
-    if (!res.ok || !/^image\//i.test(kind)) return null
-    const bytes = Buffer.from(await res.arrayBuffer())
-    if (!bytes.length || bytes.length > 3_000_000) return null
+    // The address comes from the captured page: the guarded request (lib.mjs).
+    const res = await safeRequest(u.href, { timeoutMs: 8000 })
+    const kind = String(res.headers['content-type'] || '')
+    if (res.statusCode < 200 || res.statusCode >= 300 || !/^image\//i.test(kind)) { res.resume(); return null }
+    const bytes = await readLimited(res, 3_000_000)
+    if (!bytes.length) return null
     const name = `head-${basename(u.pathname).replace(/[^\w.-]/g, '').slice(-48) || 'image'}`
     await mkdir(join(out, 'assets'), { recursive: true })
     await writeFile(join(out, 'assets', name), bytes)

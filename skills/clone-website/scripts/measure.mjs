@@ -17,7 +17,7 @@
 // It runs shoot.mjs, score.mjs and behavior.mjs with the paths filled in.
 // Everything lands in <capture>/shots, <capture>/compare and <capture>/compare-390.
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, unlinkSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fail, parseArgs, short } from './lib.mjs'
@@ -93,19 +93,30 @@ const shotAt = Date.parse(readJson(`${shots('live-1440')}.json`)?.shotAt || '')
 const ageHours = Number.isFinite(shotAt) ? (Date.now() - shotAt) / 3600000 : 0
 if (ageHours > 12) console.log(`Note: the live reference is ${Math.round(ageHours)} hours old. If the live page has changed since, run "measure.mjs live" again before trusting small differences.\n`)
 
+// A failed shot or score must not leave an older report eligible for this run's summary.
+for (const w of widths) {
+  try {
+    for (const name of readdirSync(compareDir(w))) if (/^\d\d-.*\.png$/.test(name)) unlinkSync(join(compareDir(w), name))
+  } catch {}
+  try { unlinkSync(join(compareDir(w), 'report.json')) } catch {}
+}
+const currentScores = new Map()
 const built = await Promise.all(widths.map(w => run('shoot.mjs', [buildTarget, '--width', w, '--out', shots(`build-${w}`)])))
 for (const [i, w] of widths.entries()) {
   if (!built[i].ok) { show(built[i]); continue }
   // The shot's own warnings (sideways scroll, failed requests) are repeated by the score report.
   const scored = await run('score.mjs', ['--ref', shots(`live-${w}`), '--build', shots(`build-${w}`), '--out', compareDir(w), ...pass('pass', flags.pass), ...pass('zoom', flags.zoom), ...(flags.all ? ['--all'] : [])])
   console.log(`──────── ${w} px ────────`)
-  show(scored)
+  if (show(scored)) currentScores.set(w, readJson(join(compareDir(w), 'report.json')))
 }
 const liveBehavior = `${shots('live-behavior')}.json`
 const withBehavior = !flags['no-behavior'] && only === null && existsSync(liveBehavior)
 if (behaviorOnly && !withBehavior) fail(`No live behavior record in ${join(cap, 'shots')}. Run first:  node measure.mjs live "${capArg}"`)
 const livePhoneMenus = `${shots('live-behavior-390')}.json`
 if (withBehavior) {
+  for (const name of ['build-behavior.gaps.json', 'build-behavior-390.gaps.json']) {
+    try { unlinkSync(shots(name)) } catch {}
+  }
   console.log('──────── behavior ────────')
   const both = await Promise.all([
     run('behavior.mjs', [buildTarget, '--out', shots('build-behavior'), '--against', liveBehavior]),
@@ -117,15 +128,16 @@ if (withBehavior) {
 // The three figures the hand-over needs, in one place.
 const summary = []
 for (const w of widths) {
-  const r = readJson(join(compareDir(w), 'report.json'))
-  if (r) summary.push(`${w} px: ${r.overall}% match, ${r.passed} of ${r.total} sections at or above ${r.passMark}${r.moving?.length ? ` (${r.moving.length} moving, set aside)` : ''}`)
+  const r = currentScores.get(w)
+  if (r) summary.push(`${w} px: ${Number.isFinite(r.overall) ? `${r.overall}% match` : 'not scoreable (no stable, sufficiently visible sections)'}, ${r.passed} of ${r.total} sections at or above ${r.passMark}${r.moving?.length ? ` (${r.moving.length} moving, set aside)` : ''}`)
 }
 if (withBehavior) {
   const parts = [readJson(`${shots('build-behavior')}.gaps.json`), readJson(`${shots('build-behavior-390')}.gaps.json`)].filter(Boolean)
   const total = key => parts.reduce((n, g) => n + (g[key]?.checks || 0), 0)
   const left = key => parts.reduce((n, g) => n + (g[key]?.gaps.length || 0), 0)
   if (parts.length) {
-    summary.push(`working parts (accordions, tabs, menus, forms): ${total('works') - left('works')} of ${total('works')} work as on the live page${left('works') ? '  <- wire the rest' : ''}`)
+    summary.push(`interactive controls (accordions, tabs, menus): ${total('works') - left('works')} of ${total('works')} passed the interaction check${left('works') ? '  <- wire the rest' : ''}`)
+    if (total('presence')) summary.push(`feature presence only (carousels, forms, videos, embeds): ${total('presence') - left('presence')} of ${total('presence')} present; behavior not tested`)
     summary.push(`effects (scroll-in, loops, hover): ${total('effects') - left('effects')} of ${total('effects')} match${left('effects') ? ' (optional)' : ''}`)
   }
 }

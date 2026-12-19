@@ -65,7 +65,10 @@ try {
     const load = src => new Promise((resolve, reject) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = () => reject(new Error('could not read ' + src)); i.src = src })
     const [refImg, buildImg] = await Promise.all([load('/ref'), load('/build')])
     const W = Math.min(refImg.naturalWidth, buildImg.naturalWidth)
-    const MAX_H = 5000
+    const PREVIEW_H = 5000
+    // As tall as the picture limit: a section under 5,000 px is one chunk, so
+    // its score does not depend on where a chunk border falls.
+    const SCORE_CHUNK_H = 5000
     const strip = (img, y, h, w = W, scale = 1) => {
       const c = document.createElement('canvas')
       c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(h * scale))
@@ -122,18 +125,36 @@ try {
         }
       }
       const total = w * h
-      return (diff / total + (drawn < total * 0.001 ? 0 : diff / drawn)) / 2
+      return { diff, drawn, total }
     }
     const measure = (ry, rh, by, bh, label, order, wantPicture) => {
-      const h = Math.max(1, Math.min(rh, bh, MAX_H))
-      // Fine: every pixel. Coarse: the same strips at a quarter size, which forgives a shift of a pixel or two.
-      const A = strip(refImg, ry, h); const B = strip(buildImg, by, h)
-      const a = A.ctx.getImageData(0, 0, W, h).data; const b = B.ctx.getImageData(0, 0, W, h).data
+      const shared = Math.min(rh, bh, refImg.naturalHeight - ry, buildImg.naturalHeight - by)
+      // A section that starts below the end of a picture has nothing to compare.
+      if (shared <= 0) return { match: 0, layout: 0, pixels: 0, refHeight: rh, buildHeight: bh, worst: null, picture: null }
+      const h = Math.max(1, shared)
+      const displayH = Math.min(h, PREVIEW_H)
       const rows = new Uint32Array(h)
-      const mask = new Uint8Array(W * h)
-      const fine = differing(a, b, W, 40, 2, (p) => { rows[(p / W) | 0]++; mask[p] = 1 })
-      const sA = strip(refImg, ry, h, W, 0.25); const sB = strip(buildImg, by, h, W, 0.25)
-      const coarse = differing(sA.ctx.getImageData(0, 0, sA.c.width, sA.c.height).data, sB.ctx.getImageData(0, 0, sB.c.width, sB.c.height).data, sA.c.width, 26, 1)
+      const mask = new Uint8Array(W * displayH)
+      const fineCounts = { diff: 0, drawn: 0, total: 0 }
+      const coarseCounts = { diff: 0, drawn: 0, total: 0 }
+      const addCounts = (sum, part) => { sum.diff += part.diff; sum.drawn += part.drawn; sum.total += part.total }
+      // Scan the full shared section height without allocating one enormous
+      // canvas; accumulate pixel counts before computing whole-section ratios.
+      for (let offset = 0; offset < h; offset += SCORE_CHUNK_H) {
+        const chunkH = Math.min(SCORE_CHUNK_H, h - offset)
+        const A = strip(refImg, ry + offset, chunkH); const B = strip(buildImg, by + offset, chunkH)
+        const a = A.ctx.getImageData(0, 0, W, chunkH).data; const b = B.ctx.getImageData(0, 0, W, chunkH).data
+        addCounts(fineCounts, differing(a, b, W, 40, 2, p => {
+          const row = offset + ((p / W) | 0)
+          rows[row]++
+          if (row < displayH) mask[row * W + (p % W)] = 1
+        }))
+        const sA = strip(refImg, ry + offset, chunkH, W, 0.25); const sB = strip(buildImg, by + offset, chunkH, W, 0.25)
+        addCounts(coarseCounts, differing(sA.ctx.getImageData(0, 0, sA.c.width, sA.c.height).data, sB.ctx.getImageData(0, 0, sB.c.width, sB.c.height).data, sA.c.width, 26, 1))
+      }
+      const errorShare = c => (c.diff / c.total + (c.drawn < c.total * 0.001 ? 0 : c.diff / c.drawn)) / 2
+      const fine = errorShare(fineCounts)
+      const coarse = errorShare(coarseCounts)
       const heightRatio = Math.min(rh, bh) / Math.max(rh, bh)
       const match = Math.round(100 * (1 - (0.6 * coarse + 0.4 * fine)) * heightRatio)
       // The 120 px band with the most differing pixels.
@@ -148,7 +169,7 @@ try {
       }
       let picture = null
       if (wantPicture) {
-        const tall = Math.min(Math.max(rh, bh), MAX_H)
+        const tall = displayH
         const pw = Math.min(W, 520)
         const scale = Math.min(pw / W, 2000 / tall)
         const cw = Math.round(W * scale); const ch = Math.round(tall * scale)
@@ -162,12 +183,12 @@ try {
         const title = `${String(order).padStart(2, '0')} ${label}`.slice(0, 46)
         ctx.fillText(`live - ${title}`, 6, head / 2)
         ctx.fillText(`build (${bh - rh >= 0 ? '+' : ''}${bh - rh} px tall)`, cw + gap + 6, head / 2)
-        ctx.fillText(`difference - ${match}% match`, (cw + gap) * 2 + 6, head / 2)
-        ctx.drawImage(refImg, 0, ry, W, Math.min(rh, MAX_H), 0, head, cw, Math.round(Math.min(rh, MAX_H) * scale))
-        ctx.drawImage(buildImg, 0, by, W, Math.min(bh, MAX_H), cw + gap, head, cw, Math.round(Math.min(bh, MAX_H) * scale))
-        // Third panel: the build, faded, with every differing pixel in magenta.
-        const D = strip(buildImg, by, h)
-        const img = D.ctx.getImageData(0, 0, W, h); const d = img.data
+        ctx.fillText(`difference - ${match}% match${displayH < h ? ` (preview: first ${displayH}px)` : ''}`, (cw + gap) * 2 + 6, head / 2)
+        ctx.drawImage(refImg, 0, ry, W, Math.min(rh, displayH), 0, head, cw, Math.round(Math.min(rh, displayH) * scale))
+        ctx.drawImage(buildImg, 0, by, W, Math.min(bh, displayH), cw + gap, head, cw, Math.round(Math.min(bh, displayH) * scale))
+      // The illustration shows the first 5,000 px; score and worst-band search cover all of h.
+        const D = strip(buildImg, by, displayH)
+        const img = D.ctx.getImageData(0, 0, W, displayH); const d = img.data
         for (let p = 0, i = 0; p < mask.length; p++, i += 4) {
           if (mask[p]) { d[i] = 255; d[i + 1] = 0; d[i + 2] = 190 } else {
             const g = 0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2]
@@ -175,7 +196,7 @@ try {
           }
         }
         D.ctx.putImageData(img, 0, 0)
-        ctx.drawImage(D.c, 0, 0, W, h, (cw + gap) * 2, head, cw, Math.round(h * scale))
+        ctx.drawImage(D.c, 0, 0, W, displayH, (cw + gap) * 2, head, cw, Math.round(displayH * scale))
         picture = c.toDataURL('image/png')
       }
       return { match, layout: Math.round(100 * (1 - coarse)), pixels: Math.round(100 * (1 - fine)), refHeight: rh, buildHeight: bh, worst, picture }
@@ -366,8 +387,8 @@ for (const s of results.sections) {
 const weight = s => Math.max(1, s.refHeight || 1)
 // Not judged: a section a script keeps moving, and one that is less than half in the picture.
 const aside = s => s.moving || (s.cut !== undefined && s.cut < 50)
-const judged = sections.some(s => !aside(s)) ? sections.filter(s => !aside(s)) : sections
-const overall = Math.round(judged.reduce((n, s) => n + s.match * weight(s), 0) / Math.max(1, judged.reduce((n, s) => n + weight(s), 0)))
+const judged = sections.filter(s => !aside(s))
+const overall = judged.length ? Math.round(judged.reduce((n, s) => n + s.match * weight(s), 0) / judged.reduce((n, s) => n + weight(s), 0)) : null
 
 const pageIssues = []
 // Two pages in two languages: every text line is "missing" and every score is
@@ -428,7 +449,7 @@ await writeFile(join(outDir, 'report.json'), JSON.stringify(report, null, 2))
 
 const worstFirst = [...sections].sort((a, b) => a.match - b.match)
 const lines = [
-  `Match ${overall}% at ${results.width} px wide - ${report.passed} of ${report.total} ${paired ? 'sections' : 'strips'} at or above ${passMark}%`,
+  `Match ${overall === null ? 'not scoreable' : `${overall}%`} at ${results.width} px wide - ${report.passed} of ${report.total} ${paired ? 'sections' : 'strips'} at or above ${passMark}%`,
   report.moving.length ? `${report.moving.length} more section${report.moving.length > 1 ? 's are' : ' is'} moved by a script on the live page (${report.moving.map(n => String(n).padStart(2, '0')).join(', ')}): two pictures of ${report.moving.length > 1 ? 'them' : 'it'} never agree, so ${report.moving.length > 1 ? 'they are' : 'it is'} left out of the figure above and marked "moves" below` : null,
   paired ? null : '(no section positions on one side, so the page was compared in 800 px strips from the top; one height difference shifts every strip after it)',
   '',
@@ -443,7 +464,9 @@ const lines = [
   ''
 ]
 const failing = worstFirst.filter(s => !s.pass && !aside(s))
-if (failing.length) {
+if (!judged.length) {
+  lines.push('No stable, sufficiently visible sections to score. Compare the moving/cut-off sections by eye; the overall score is not available.')
+} else if (failing.length) {
   lines.push('Fix first, worst on top:')
   for (const s of failing.slice(0, 6)) {
     lines.push(`  ${String(s.order).padStart(2, '0')} ${s.label.slice(0, 50)} (${s.match}%)`)
@@ -455,14 +478,15 @@ if (failing.length) {
 } else {
   lines.push(`Every ${paired ? 'section' : 'strip'}${report.moving.length ? ' that holds still' : ''} is at or above the pass mark.`)
 }
-// Over the mark, and still wrong to the eye: text that is in the build but
-// transparent. A heading can be 2% of a section's pixels.
-const quiet = sections.filter(s => s.pass && s.issues.some(i => i.startsWith(UNSEEN)))
+// Small content errors can be hidden by a high pixel score. Surface them as
+// well as text that is present but invisible.
+const contentMismatch = i => i.startsWith(UNSEEN) || /text lines (?:are not in the build|are in the build's code but hidden|show in the build that the live page keeps hidden)/.test(i)
+const quiet = sections.filter(s => s.pass && s.issues.some(contentMismatch))
 if (quiet.length) {
-  lines.push('', 'Over the mark, but look at:')
+  lines.push('', 'Over the mark, but check content and visibility:')
   for (const s of quiet) {
     lines.push(`  ${String(s.order).padStart(2, '0')} ${s.label.slice(0, 50)} (${s.match}%)`)
-    for (const i of s.issues.filter(i => i.startsWith(UNSEEN))) lines.push(`       - ${i}`)
+    for (const i of s.issues.filter(contentMismatch)) lines.push(`       - ${i}`)
   }
 }
 const movers = sections.filter(s => s.moving)

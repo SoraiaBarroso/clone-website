@@ -26,6 +26,14 @@ its own position, a section that is 200 px too tall lowers its own score and not
 - **height**: build height minus live height.
 - The **overall** figure weights each section by its height on the live page.
 
+Tall sections are scored over their full shared visible height in 5,000 px chunks, so the
+comparison does not allocate one enormous canvas. The side-by-side report picture shows
+only the first 5,000 px when a section is taller; the score and worst-difference search
+still cover the full measured height, and the zoom points to the worst band. Moving
+sections and sections with less than half their height visible are excluded from the
+overall figure. If that excludes every section, the report says the page is not scoreable
+instead of averaging incomparable sections.
+
 The pass mark is 90 (`--pass` changes it). A section the build does not have scores 0.
 
 ## The issue lines
@@ -45,6 +53,10 @@ Under each failing section, from the facts both shots recorded:
 - *text lines show in the build that the live page keeps hidden*: the other way round.
   A panel the capture caught open, or the desktop copy of a block showing on the phone.
   Hide it in `css/fixes.css`.
+- Passing sections with these text differences still appear under
+  **Over the mark, but check content and visibility**. The pixel average can hide a missing
+  headline or a small block of extra text, so review those lines instead of treating the
+  pass mark as a content check.
 - *not the build: N images did not load on the live page in this run*: the live picture
   has a gap there. Run `measure.mjs live` again; if they still fail, the section cannot
   score higher and that is not a fault of the build.
@@ -59,7 +71,7 @@ Under each failing section, from the facts both shots recorded:
   not reset), or wire the script that shows it. On a section the live shot saw moving,
   the line says so: the live page may hide the same text at another moment, so check by
   eye before changing it. This line is also printed for
-  sections **over** the mark, under "Over the mark, but look at": one headline can be 2%
+  sections **over** the mark, under "Over the mark, but check content and visibility": one headline can be 2%
   of a section's pixels, so the score barely moves while a reader sees it at once.
 - *images do not load*, *N images, the live section has M*.
 - *font not used in the build*: the family name the browser resolved differs.

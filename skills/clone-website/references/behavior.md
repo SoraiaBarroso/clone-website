@@ -1,9 +1,9 @@
 # Wiring what the page does
 
-The capture is markup and styles. A menu that opens, an accordion, tabs, a carousel, a
-form: on the live page a script did those, and the script is not in the capture. You
-write that part, in the project's own framework. The behavior check tells you what to
-write, and then whether it works.
+The capture is markup and styles. The behavior check exercises menus, accordions and
+tabs, and compares their visible response. It only counts carousels, forms, videos and
+embeds; it does not prove that they work. Implement and manually check those in the
+project's own framework.
 
 ## The loop
 
@@ -12,12 +12,15 @@ node <skill>/scripts/measure.mjs build <cap> <build> --only behavior
 ```
 
 It takes about a minute. It opens the build at 1440 px and at 390 px, tries everything
-the live page had, and prints two lists:
+the live page had, and prints three lists:
 
-- **Working parts** (accordions, tabs, menus, carousels, forms, videos, embeds): what a
-  visitor operates. Each line under "Wire these" is one thing to build. This list is
-  the loop: wire one line, run the check, read the list again, until it says
-  `all N match the live page`.
+- **Interactive controls** (accordions, tabs and menus): the check operates these and
+  compares their visible response. Each line under "Wire these" is one interaction to
+  build. This list is the loop: wire one line, run the check, read the list again, until
+  it says `all N match the live page`.
+- **Presence only** (carousels, forms, videos and embeds): the check counts these but
+  does not operate them. A matching count is not evidence that they work; test them by
+  hand. Forms are never submitted by the check.
 - **Effects** (scroll-in, looping animations, pinned elements, hover): how the page
   moves. The page is complete without them. Fix a dead hover on a button or link, since
   the line gives you the values. Add the rest only if the user wants the motion.
@@ -67,8 +70,8 @@ the build as ...". Keep the captured buttons as they are and add behavior to the
 | Menu | `[aria-haspopup]`, anything with `aria-expanded` in the header or nav, or an icon-only header button named menu, nav, burger, toggle or drawer | hover or click shows at least half of the links the live menu showed |
 | Carousel, form, video, embed | counted per section | the build has as many as the live page |
 
-Carousels and forms are counted, not operated: the check never submits a form and does
-not drag a carousel. That they work is for you to try by hand.
+Presence checks for carousels, forms, videos and embeds only compare counts. The check
+never submits a form, drags a carousel or plays a video. Test their behavior by hand.
 
 ## The parts, one by one
 

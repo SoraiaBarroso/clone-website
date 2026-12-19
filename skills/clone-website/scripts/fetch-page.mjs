@@ -31,7 +31,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join, resolve, relative } from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
-import { fail, parseArgs, publicBase, readKey, rewriteAssets, sleep, slugify } from './lib.mjs'
+import { fail, parseArgs, publicBase, readKey, readLimited, rewriteAssets, safeRequest, sleep, slugify } from './lib.mjs'
 
 const API = (process.env.MIROMIRO_API_URL || 'https://miromiro.app/api/v1').replace(/\/$/, '')
 const KEYS_PAGE = 'https://miromiro.app/api/onboarding'
@@ -49,7 +49,9 @@ const framework = String(flags.framework || 'html').toLowerCase()
 if (!EXT[framework]) fail(`--framework must be html, tailwind, jsx or vue (got ${framework}). Elementor and Shopify files come one section at a time from /v1/code.`)
 const theme = flags.theme === 'dark' ? 'dark' : undefined
 const skip = new Set(String(flags.skip || '').split(',').map(s => s.trim()).filter(Boolean))
-const maxCredits = Number(flags['max-credits'] || 200)
+const maxCredits = flags['max-credits'] === undefined ? 200 : Number(flags['max-credits'])
+if (!Number.isSafeInteger(maxCredits) || maxCredits < 0) fail('--max-credits must be a non-negative whole number.')
+if (flags['by-section'] && maxCredits < CODE_CREDITS) fail(`--max-credits must be at least ${CODE_CREDITS} with --by-section. The first request that lists sections also extracts one section and can cost ${CODE_CREDITS} credits (a cache hit is free).`)
 const tokenFormat = flags.tokens === undefined ? null : String(flags.tokens === true ? 'css' : flags.tokens).toLowerCase()
 if (tokenFormat && !['css', 'tailwind', 'dtcg', 'json'].includes(tokenFormat)) fail(`--tokens must be css, tailwind, dtcg or json (got ${tokenFormat}).`)
 const hostSlug = slugify(pageUrl.hostname.replace(/^www\./, '') + (pageUrl.pathname.length > 1 ? '-' + pageUrl.pathname : ''), 60)
@@ -72,7 +74,7 @@ async function api (path, params, { timeout = 200000, retries = 1, raw = false }
     let res, body
     try {
       res = await fetch(u, {
-        headers: { Authorization: `Bearer ${KEY}`, 'User-Agent': 'clone-website-skill/0.4 (+fetch-page.mjs)' },
+        headers: { Authorization: `Bearer ${KEY}`, 'User-Agent': 'clone-website-skill/0.5.1 (+fetch-page.mjs)' },
         signal: AbortSignal.timeout(timeout)
       })
       const text = await res.text()
@@ -130,8 +132,13 @@ async function wholePage () {
     const r = await api('/site/page', base)
     if (!r.ok) return r
     last = r.body
-    if (last.complete !== false) break
-    console.error(`  ${last.sectionCount} sections so far, ${last.pending?.length || 0} to go...`)
+    // Only pending sections are finished by calling again. Sections past the
+    // page's limit (skipped), failed ones and cut ones stay as they are.
+    if (!last.pending?.length) break
+    console.error(`  ${last.sectionCount} sections so far, ${last.pending.length} to go...`)
+  }
+  if (last?.pending?.length) {
+    console.error(`  retry limit reached with ${last.pending.length} sections still pending.`)
   }
   return { ok: true, body: last }
 }
@@ -147,10 +154,10 @@ async function sectionBySection () {
   let pagePreviewUrl = first.body.pagePreviewUrl
   const todo = []
   for (const s of list) {
-    if (s.selector === first.body.selector) sections.push({ ...first.body, order: s.order, label: s.label })
+    if (s.selector === first.body.selector) sections.push({ ...first.body, order: Number.isSafeInteger(s.order) && s.order > 0 ? s.order : 1, label: s.label })
     else todo.push(s)
   }
-  if (!sections.length) sections.push({ ...first.body, order: 0, label: 'Hero' })
+  if (!sections.length) sections.push({ ...first.body, order: 1, label: 'Hero' })
   let planned = spent
   const run = async () => {
     for (;;) {
@@ -209,7 +216,7 @@ if (mode === 'page' && result.skipped?.length) {
   for (const s of result.skipped) {
     if (spent + CODE_CREDITS > maxCredits) { left.push(s); continue }
     const r = await api('/code', { ...base, selector: s.selector })
-    if (r.ok) result.sections.push({ ...r.body, order: result.sections.length + 1, label: s.label })
+    if (r.ok) result.sections.push({ ...r.body, order: s.order, label: s.label, selector: s.selector })
     else { left.push(s); notes.push(`section "${String(s.label).slice(0, 40)}" not captured: ${r.message}`) }
   }
   result.skipped = left.length ? left : undefined
@@ -350,12 +357,11 @@ const MEDIA_TYPES = /^(image|font|video|audio)\/|^application\/(font|vnd\.ms-fon
 const takenNames = new Map()
 const savedBytes = new Map()
 async function download (url, folder, accept = MEDIA_TYPES) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(30000), headers: { 'User-Agent': 'Mozilla/5.0 (compatible; clone-website-skill/0.4)' } })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  const type = res.headers.get('content-type') || ''
-  if (!accept.test(type)) throw new Error(`not a media file (${type || 'no type'})`)
-  if (Number(res.headers.get('content-length') || 0) > 40 * 1024 * 1024) throw new Error('over 40 MB')
-  const bytes = Buffer.from(await res.arrayBuffer())
+  const res = await safeRequest(url, { timeoutMs: 30000, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; clone-website-skill/0.5.1)' } })
+  if (res.statusCode < 200 || res.statusCode >= 300) { res.resume(); throw new Error(`HTTP ${res.statusCode}`) }
+  const type = res.headers['content-type'] || ''
+  if (!accept.test(type)) { res.resume(); throw new Error(`not a media file (${type || 'no type'})`) }
+  const bytes = await readLimited(res)
   const raw = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'file')
   const dot = raw.lastIndexOf('.')
   const ext = (dot > 0 ? raw.slice(dot + 1) : (type.split('/')[1] || 'bin').split(/[;+]/)[0]).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 6) || 'bin'
@@ -473,7 +479,7 @@ for (const [i, s] of result.sections.entries()) {
     await writeFile(join(out, files.css), localize(s.css))
   }
   manifestSections.push({
-    order: i + 1,
+    order: Number.isSafeInteger(s.order) && s.order > 0 ? s.order : i + 1,
     label: String(s.label || '').replace(/\s+/g, ' ').trim().slice(0, 120),
     slug,
     selector: s.selector,
@@ -504,16 +510,17 @@ let apiShot = null
 if (images?.ok) {
   if (images.body.screenshot) {
     try {
-      const res = await fetch(images.body.screenshot, { signal: AbortSignal.timeout(60000) })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const ext = ((res.headers.get('content-type') || 'image/webp').split('/')[1] || 'webp').split(';')[0]
+      const res = await safeRequest(images.body.screenshot, { timeoutMs: 60000 })
+      if (res.statusCode < 200 || res.statusCode >= 300) { res.resume(); throw new Error(`HTTP ${res.statusCode}`) }
+      const ext = ((res.headers['content-type'] || 'image/webp').split('/')[1] || 'webp').split(';')[0]
       apiShot = `shots/live-api.${ext}`
-      await writeFile(join(out, apiShot), Buffer.from(await res.arrayBuffer()))
+      await writeFile(join(out, apiShot), await readLimited(res))
     } catch (e) { notes.push(`screenshot not saved: ${String(e?.message || e)}`) }
   }
 }
 
 if (result.skipped?.length) notes.push(`${result.skipped.length} sections were left out (credit cap of ${maxCredits} reached): see page.json "skipped", or run again with a higher --max-credits.`)
+if (result.pending?.length) notes.push(`capture is incomplete: ${result.pending.length} sections are still pending after the retry limit. See page.json "pending" and rerun the same capture to continue before treating the page as complete.`)
 for (const s of manifestSections.filter(x => x.truncated)) notes.push(`section ${String(s.order).padStart(2, '0')} "${s.label.slice(0, 40)}" is over the API's 1,500 elements a section and came back cut: its last blocks are missing. Capture them by themselves (references/build.md, "A section is much shorter than live").`)
 if (result.failed?.length) notes.push(`${result.failed.length} sections could not be extracted: see page.json "failed".`)
 if (existsSync('.git') && !(existsSync('.gitignore') && readFileSync('.gitignore', 'utf8').includes('.miromiro'))) notes.push('this folder is a git repository: add .miromiro/ to .gitignore, it is working material.')
@@ -523,6 +530,10 @@ if (mediaFailed.length) notes.push(`${mediaFailed.length} media files could not 
 const manifest = {
   url: result.url || pageUrl.href,
   capturedAt: new Date().toISOString(),
+  // partial: a part of the page is not in the capture. A file that would not
+  // download is listed (assets.failed, media.failed) and does not make it so.
+  status: result.pending?.length || result.skipped?.length || result.failed?.length || emptySections.length || manifestSections.some(s => s.truncated) ? 'partial' : 'complete',
+  pending: result.pending,
   framework,
   theme: theme || 'light',
   mode,
@@ -547,6 +558,7 @@ const kb = n => (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB'
 const nameWidth = Math.max(...manifestSections.map(s => s.files.code.split('/')[1].length))
 const lines = [
   `Captured ${manifest.url}`,
+  `  status: ${manifest.status}${result.pending?.length ? ` (${result.pending.length} sections pending)` : ''}`,
   `  ${manifestSections.length} sections as ${framework}  ->  ${rel('sections')}/`,
   ...manifestSections.map(s => `    ${s.files.code.split('/')[1].padEnd(nameWidth)}  ${kb(s.bytes.code + s.bytes.css).padStart(7)}  ${s.label.slice(0, 48)}`),
   reference ? `  whole page, one file     ->  ${rel('reference.html')}` : null,

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// behavior.mjs - what a page does, not what it looks like: motion and working parts.
+// behavior.mjs - what a page does, not what it looks like: interactions, presence and motion.
 //
 //   node behavior.mjs <url | file.html> --out <path without extension>
 //                     [--sections <page.json>] [--width 1440] [--only menu]
@@ -427,10 +427,9 @@ if (typeof flags.against === 'string') {
   const live = JSON.parse(await readFile(flags.against, 'utf8'))
   const mine = new Map(record.sections.map(s => [s.order, s]))
   const norm = t => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim()
-  // Two kinds of check. Working parts are what a visitor operates: without
-  // them the page does not work. Effects are how it moves: the page is
-  // complete without them.
-  const tally = { works: { checks: 0, gaps: [] }, effects: { checks: 0, gaps: [] } }
+  // Interactive controls are operated; presence-only items are counted but
+  // not operated; effects describe motion and are optional.
+  const tally = { works: { checks: 0, gaps: [] }, presence: { checks: 0, gaps: [] }, effects: { checks: 0, gaps: [] } }
   const check = (type, failed, text) => { tally[type].checks++; if (failed) tally[type].gaps.push(text) }
   const css = p => p.replace(/[A-Z]/g, c => '-' + c.toLowerCase())
   for (const l of live.sections) {
@@ -440,10 +439,10 @@ if (typeof flags.against === 'string') {
     for (const n of l.looping) check('effects', !b.looping.includes(n) && b.looping.length < l.looping.length, `${at}: looping animation "${n}" does not run (the build has ${b.looping.length ? b.looping.join(', ') : 'none'})`)
     if (l.pinned.length) check('effects', b.pinned.length < l.pinned.length, `${at}: ${l.pinned.length} element${l.pinned.length > 1 ? 's stay' : ' stays'} in view while scrolling on the live page (${l.pinned.slice(0, 3).join('; ')}), ${b.pinned.length} in the build`)
     if (l.canvases) check('effects', b.canvases < l.canvases, `${at}: ${l.canvases} canvas scene(s) on the live page: not code, needs a stand-in or the original script`)
-    if (l.carousels) check('works', !b.carousels, `${at}: ${l.carousels} carousel(s) on the live page, none in the build`)
-    if (l.videos) check('works', b.videos < l.videos, `${at}: ${l.videos} video(s) on the live page, ${b.videos} in the build`)
-    if (l.embeds) check('works', b.embeds < l.embeds, `${at}: ${l.embeds} embed(s) on the live page, ${b.embeds} in the build`)
-    if (l.forms) check('works', b.forms < l.forms, `${at}: ${l.forms} form(s) on the live page, ${b.forms} in the build`)
+    if (l.carousels || b.carousels) check('presence', b.carousels !== l.carousels, `${at}: ${l.carousels} carousel(s) on the live page, ${b.carousels} in the build (presence only; not operated)`)
+    if (l.videos || b.videos) check('presence', b.videos !== l.videos, `${at}: ${l.videos} video(s) on the live page, ${b.videos} in the build (presence only; not played)`)
+    if (l.embeds || b.embeds) check('presence', b.embeds !== l.embeds, `${at}: ${l.embeds} embed(s) on the live page, ${b.embeds} in the build (presence only; not interacted with)`)
+    if (l.forms || b.forms) check('presence', b.forms !== l.forms, `${at}: ${l.forms} form(s) on the live page, ${b.forms} in the build (presence only; not submitted)`)
   }
   const buildHover = new Map(record.hovers.map(h => [`${h.order}|${norm(h.text)}`, h]))
   for (const h of live.hovers) {
@@ -496,9 +495,9 @@ if (typeof flags.against === 'string') {
     }
     check('works', dead.length > 0, `${String(order).padStart(2, '0')}: ${dead.length} of ${items.length} ${plural[kind]} do not open as on the live page: ${dead.slice(0, 4).join('; ')}${dead.length > 4 ? `; and ${dead.length - 4} more` : ''}`)
   }
-  const checks = tally.works.checks + tally.effects.checks
-  const gaps = [...tally.works.gaps, ...tally.effects.gaps]
-  await writeFile(`${outBase}.gaps.json`, JSON.stringify({ against: flags.against, checks, gaps, works: tally.works, effects: tally.effects }, null, 2))
+  const checks = tally.works.checks + tally.presence.checks + tally.effects.checks
+  const gaps = [...tally.works.gaps, ...tally.presence.gaps, ...tally.effects.gaps]
+  await writeFile(`${outBase}.gaps.json`, JSON.stringify({ against: flags.against, checks, gaps, works: tally.works, presence: tally.presence, effects: tally.effects }, null, 2))
   const said = (label, part, parts, todo) => part.checks === 0 ? [] : [
     '',
     part.gaps.length ? `${label}: ${part.checks - part.gaps.length} of ${part.checks} match the live page (${parts}). ${todo}` : `${label}: all ${part.checks} match the live page (${parts}).`,
@@ -506,7 +505,8 @@ if (typeof flags.against === 'string') {
   ]
   const at = menusOnly ? ` at ${width} px` : ''
   lines.push(
-    ...said(`Working parts${at}`, tally.works, menusOnly ? 'menus' : 'accordions, tabs, menus, carousels, forms, videos, embeds', 'Wire these:'),
+    ...said(`Interactive controls${at}`, tally.works, menusOnly ? 'menus' : 'accordions, tabs and menus (operated by the check)', 'Wire these:'),
+    ...said(`Presence only${at}`, tally.presence, 'carousels, forms, videos and embeds (counted, not operated)', 'Review missing elements; their behavior needs a manual check:'),
     ...said('Effects', tally.effects, 'scroll-in, looping animations, pinned elements, hover', 'Optional, the page is complete without them:')
   )
   if (checks === 0) lines.push('', `Nothing to check${at} on the live page.`)

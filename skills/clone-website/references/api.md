@@ -33,7 +33,9 @@ Good to know:
 - Code is always read in a real browser. The same request again within 24 hours comes
   from cache and costs 0; a different framework or theme is a new extraction.
 - `/site/page` may answer with `complete: false` and a `pending` list on a long page:
-  calling again with the same parameters finishes it at no charge (the script loops). It
+  calling again with the same parameters finishes it at no charge. The script retries up
+  to eight times; if sections are still pending, `page.json` records them and marks the
+  capture partial. Rerun the same capture before treating it as complete. It
   returns at most 14 sections; the rest are in `skipped` and come from `/code` with their
   `selector` (the script fetches them while the credit cap allows).
 - Add `render=true&screenshot=full` to any call for a full-height picture of the live
