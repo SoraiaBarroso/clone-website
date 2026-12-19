@@ -4,7 +4,7 @@ description: Clone a live web page into the user's own stack from its real code,
 license: MIT
 compatibility: Needs a shell, Node 18 or newer, Google Chrome (or Edge) and a MiroMiro API key in MIROMIRO_API_KEY. A key is free.
 homepage: https://miromiro.app/api/clone-website
-metadata: {"version": "0.4.0", "openclaw": {"emoji": "🪞", "homepage": "https://miromiro.app/api/clone-website", "primaryEnv": "MIROMIRO_API_KEY", "requires": {"bins": ["node"]}}}
+metadata: {"version": "0.5.0", "openclaw": {"emoji": "🪞", "homepage": "https://miromiro.app/api/clone-website", "primaryEnv": "MIROMIRO_API_KEY", "requires": {"bins": ["node"]}}}
 ---
 
 # Clone a page from its real code, then measure it
@@ -183,8 +183,14 @@ Each stylesheet is limited to its own wrapper (`:where(.mm-wrap-4) .card`), beca
 sections can use one class name for different things; start a fix meant for one section
 the same way (`.mm-wrap-4 .card`).
 It fills the head from the live page (title, description, language, icons, social
-image), then shoots its own output, sets the space between sections to the live page's
-and cuts off sideways overflow where the live page does. It also creates two files for you,
+image; the icon and the image are fetched from the site when the capture ran without the
+media step), then shoots its own output, sets the space between sections to the live
+page's and cuts off sideways overflow where the live page does. It shoots the phone
+width a second time: a section whose side margins still differ from the live page's at
+390 px gets the live ones, and the change is kept only when the section lands nearer.
+A section whose root is sticky on the live page (a header that follows the page down)
+has its wrapper pinned the same way, since the root can only hold on as far as its
+wrapper reaches. It also creates two files for you,
 linked last and never overwritten: **`css/fixes.css`** for style fixes and open states,
 **`js/site.js`** for the behavior you wire. Go to step 4.
 
@@ -213,7 +219,10 @@ attribute: keep it while you work, and remove it at the end if the user does not
 
 ## 4. The look: measure, fix the worst, measure again
 
-Serve the build the way the project is normally served, then:
+Measure the build. Give it the address the project is served at, or the path of a plain
+site's `index.html`: a file is served from a local address for the length of the run
+(`http://127.0.0.1:<port>/`), because a page opened straight from disk cannot load mask
+images or addresses that start at the site's root.
 
 ```
 node <skill>/scripts/measure.mjs build <cap> <build url or index.html>
@@ -234,8 +243,13 @@ the space between two sections. Under "Over the mark, but look at" it lists sect
 that pass and still have text nobody can see: fix those too.
 
 Two marks in the table are not failures. `~ moves`: the live shot saw that section
-moving, so it is left out of the headline figure. `~ cut off, not judged`: the section
-lies past the end of the picture (16,000 px). Check both by eye.
+moving, it is under the mark, and its height is within 1% of the live one, so it is left
+out of the headline figure ("9 of 12" then counts 12 sections, not 14). Fix a wrong
+height first: a moving section that is too tall or too short is counted as a miss.
+`~ cut off, not judged`: the section lies past the end of the picture (16,000 px).
+Check both by eye. An issue line that starts with "not the build:" names something no
+change to the build wins back (a picture the live page did not load in this run, a
+canvas scene with no still): say so in the hand-over and move on.
 
 Work like this:
 
@@ -291,8 +305,9 @@ one thing to build, and it says what the live page did:
 2. Wire it in the project's framework, or in `js/site.js` and `css/fixes.css` for a
    plain site. Keep the captured buttons and add behavior to them: the check finds a
    part by its markup and its words.
-3. Run the check. A part passes only when it really opens: an accordion has to make its
-   section taller, a menu has to show the links. A flag that flips with nothing shown
+3. Run the check. A part passes only when it really opens: an accordion has to change its
+   section's height (taller when it opens; one that starts open and closes counts too), a
+   menu has to show the links. A flag that flips with nothing shown
    is reported as such. Then open `<cap>/shots/build-behavior-open/` next to
    `live-behavior-open/` and compare how each one looks open: no score covers that.
 4. Repeat until the list says `all N match the live page`, or three tries have not
@@ -323,9 +338,16 @@ The parts that are not code. `<cap>/media/media.json` has them:
   and social image yourself from `<cap>/shots/live-1440.json` (`head`) and `media/head/`.
 - **Canvas and WebGL scenes** are neither code nor files. `measure.mjs live` saves a
   still of each one as this browser drew it (`<cap>/shots/live-behavior-canvas/`, listed
-  under `canvases` in `live-behavior.json` with its section and size). `assemble.mjs`
-  shows it on the section's `<canvas>` when the code has one; when it prints "no canvas
-  tag in the code", put the picture where the scene was. In a framework, do the same by
+  under `canvases` in `live-behavior.json` with its section, size and class, up to 24
+  a page). The still is the canvas's own pixels, read in the frame the page has just drawn,
+  so a heading that sits over the scene is not in it. When the browser will not hand
+  them over (the scene holds pictures from another site), a picture of that spot of the
+  page is used and marked `shot`: look at it for anything baked in. The API returns a canvas as an `<img>` holding
+  what the canvas showed in its own browser, which is often nothing. `assemble.mjs` puts
+  the still on that image (or on the `<canvas>`), matched by its label, its class, or its place in the
+  section; when it prints "no place in the code for", the capture left that canvas out:
+  put the picture where the scene was. A still marked `empty` was not drawn in this browser
+  and is not used. In a framework, do the same by
   hand. Say in the hand-over that the scene is a still.
 
 **Links** point at the original site's addresses. In a project with routes, make them

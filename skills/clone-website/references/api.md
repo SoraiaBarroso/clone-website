@@ -23,6 +23,10 @@ Parameters shared by `/code` and `/site/page`:
   `elementor` and `shopify` (an importable file for those builders).
 - `theme=dark`: the page's dark scheme, where it has one. The result's `theme` field says
   which one came back.
+- `full=true`: each section whole, up to 1,500 elements. Without it a section is cut at
+  400 elements, the size an agent can read in a reply; the scripts always send it, because
+  the code goes to files. A section that is still cut says so (`summary.truncated` on
+  `/code`, `truncated` on a section of `/site/page`).
 
 Good to know:
 

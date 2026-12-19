@@ -62,7 +62,7 @@ the build as ...". Keep the captured buttons as they are and add behavior to the
 
 | Part | Found as | Passes when |
 |---|---|---|
-| Accordion item | `details > summary`, or a `button[aria-expanded]` outside the header | a click changes its state **and** the section gets taller |
+| Accordion item | `details > summary`, or a `button[aria-expanded]` outside the header | a click changes its state **and** the section's height (taller when it opens; an item that starts open and closes counts too) |
 | Tab | `[role="tab"]` inside `[role="tablist"]` | a click changes its state (`aria-selected`, or the panel's size or text) |
 | Menu | `[aria-haspopup]`, anything with `aria-expanded` in the header or nav, or an icon-only header button named menu, nav, burger, toggle or drawer | hover or click shows at least half of the links the live menu showed |
 | Carousel, form, video, embed | counted per section | the build has as many as the live page |

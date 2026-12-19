@@ -97,7 +97,9 @@ async function api (path, params, { timeout = 200000, retries = 1, raw = false }
   }
 }
 
-const base = { url: pageUrl.href, framework, theme }
+// full: the code goes to files, not into the model's context, so each section
+// is asked for whole (up to 1,500 elements) and not cut at the default 400.
+const base = { url: pageUrl.href, framework, theme, full: true }
 // --fresh: read the live page again instead of the copy the API keeps for 24
 // hours (the site was just redeployed). Charged in full, and only the
 // section-by-section route takes it.
@@ -289,6 +291,15 @@ for (const s of result.sections) {
   s.code = s.code.replace(/<link\b[^>]*>/gi, tag => tag.replace(/(\bhref\s*=\s*\{?["'])(\/(?!\/)[^"']*)/i, (m, pre, path) => pre + siteRoot + path))
 }
 
+// The same for a picture a style names from the site's root
+// (mask-image: url(/icons/x.svg)): in a build it would be looked up on the
+// build's own address and never found.
+const rootUrl = text => text.replace(/url\(\s*(["']|&quot;|&#39;)?(\/(?!\/)[^"')&\s]+)/g, (m, q, path) => `url(${q || ''}${siteRoot}${path}`)
+for (const s of result.sections) {
+  if (s.css && s.css.includes('url(')) s.css = rootUrl(s.css)
+  if (s.code && s.code.includes('url(')) s.code = rootUrl(s.code)
+}
+
 const wanted = new Set()
 for (const s of result.sections) for (const u of assetUrls(`${s.code || ''}\n${s.css || ''}`)) wanted.add(u)
 
@@ -468,6 +479,8 @@ for (const [i, s] of result.sections.entries()) {
     selector: s.selector,
     files,
     bytes: { code: (s.code || '').length, css: (s.css || '').length },
+    // Over the API's 1,500 elements a section even when asked for whole: its end is missing.
+    truncated: s.truncated || s.summary?.truncated ? true : undefined,
     previewUrl: s.previewUrl,
     downloadUrl: s.downloadUrl
   })
@@ -501,6 +514,7 @@ if (images?.ok) {
 }
 
 if (result.skipped?.length) notes.push(`${result.skipped.length} sections were left out (credit cap of ${maxCredits} reached): see page.json "skipped", or run again with a higher --max-credits.`)
+for (const s of manifestSections.filter(x => x.truncated)) notes.push(`section ${String(s.order).padStart(2, '0')} "${s.label.slice(0, 40)}" is over the API's 1,500 elements a section and came back cut: its last blocks are missing. Capture them by themselves (references/build.md, "A section is much shorter than live").`)
 if (result.failed?.length) notes.push(`${result.failed.length} sections could not be extracted: see page.json "failed".`)
 if (existsSync('.git') && !(existsSync('.gitignore') && readFileSync('.gitignore', 'utf8').includes('.miromiro'))) notes.push('this folder is a git repository: add .miromiro/ to .gitignore, it is working material.')
 if (assetFailed.length) notes.push(`${assetFailed.length} asset files could not be fetched: see page.json "assets.failed".`)

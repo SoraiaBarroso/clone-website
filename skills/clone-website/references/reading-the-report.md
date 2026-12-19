@@ -39,11 +39,26 @@ Under each failing section, from the facts both shots recorded:
   390 px*: not a line of the report, a pattern in the table. The sections' `@container`
   rules have no container to answer to: see "The query container" in `build.md`.
 - *text lines not in the build*: quoted. Content was dropped or changed.
+- *text lines are in the build's code but hidden*: quoted. The words are there, under
+  `display: none` or inside a part that is closed, and the live page shows them at this
+  width. Show them in `css/fixes.css`; do not write them again.
+- *text lines show in the build that the live page keeps hidden*: the other way round.
+  A panel the capture caught open, or the desktop copy of a block showing on the phone.
+  Hide it in `css/fixes.css`.
+- *not the build: N images did not load on the live page in this run*: the live picture
+  has a gap there. Run `measure.mjs live` again; if they still fail, the section cannot
+  score higher and that is not a fault of the build.
+- *not the build: N canvas scenes here have no still in the build*: a script draws them
+  on the live page. Put a picture in their place or leave them, and say so.
 - *cannot be seen: N text lines are in the build but fully transparent*: quoted. The text
   is in the markup and takes its space, but it or an element around it has opacity 0, and
   on the live page it does not. The capture caught a state mid-animation: a word that
   rotates, a block waiting for its entrance. Give it its visible state (`opacity: 1;
-  transform: none`), or wire the script that shows it. This line is also printed for
+  transform: none; translate: none; scale: none; rotate: none`: newer pages move things
+  with the separate `translate` and `scale` properties, which `transform: none` does
+  not reset), or wire the script that shows it. On a section the live shot saw moving,
+  the line says so: the live page may hide the same text at another moment, so check by
+  eye before changing it. This line is also printed for
   sections **over** the mark, under "Over the mark, but look at": one headline can be 2%
   of a section's pixels, so the score barely moves while a reader sees it at once.
 - *images do not load*, *N images, the live section has M*.
@@ -92,7 +107,8 @@ What no single section's score shows:
   on the section root in `css/fixes.css`.
 - *the picture stops at 16000 px*: a section past the end of the picture is marked
   `~ cut off, not judged` and left out of the figure. Look at it yourself.
-- *page height*: the sum of everything above.
+- *page height*: the sum of everything above. A live height of exactly 16,000 px is the
+  end of the picture, not the page's real height (the shot prints the real one).
 
 ## Differences that are not defects
 
@@ -109,8 +125,8 @@ reason in your report and move on:
   fonts) are still checked. A demo that changes more slowly than the watch (a step every
   few seconds) is not flagged: the picture tells you.
 - **Video and canvas.** Videos are stopped on their first frame on both sides, so a video
-  that loads compares like an image. A canvas or WebGL scene is not in the capture at
-  all: the build shows the still that `measure.mjs live` saved of it, so that part
+  that loads compares like an image. A canvas or WebGL scene is not in the capture as
+  code: the build shows the still that `measure.mjs live` saved of it, so that part
   compares like an image when the scene was at rest and differs when it moves.
 - **Cookie banners.** A known consent manager's banner is hidden in both pictures (the
   shot prints how many parts it hid). No section holds it, so it is not part of the

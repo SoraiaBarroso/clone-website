@@ -20,13 +20,13 @@
 // tabs, menu buttons). It never clicks a link and never submits a form.
 import { readFile, writeFile, mkdir, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { fail, launchBrowser, parseArgs, short, slugify, pageLocale, noScrollbarRoom } from './lib.mjs'
+import { dirname, join, relative, resolve, sep } from 'node:path'
+import { fail, launchBrowser, parseArgs, short, slugify, pageLocale, noScrollbarRoom, openTarget } from './lib.mjs'
 
 const { flags, rest } = parseArgs(process.argv.slice(2), ['help'])
 if (flags.help || !rest[0] || !flags.out) fail('Usage: node behavior.mjs <url | file.html> --out <path without extension> [--sections <page.json>] [--width 1440] [--only menu] [--against <live result>.json]', flags.help ? 0 : 1)
-const target = /^https?:\/\//i.test(rest[0]) ? rest[0] : existsSync(rest[0]) ? pathToFileURL(resolve(rest[0])).href : fail(`Not a web address or an existing file: ${rest[0]}`)
+const served = await openTarget(rest[0])
+const target = served.url
 const width = Math.max(320, Math.min(2560, Number(flags.width || 1440)))
 const outBase = resolve(String(flags.out).replace(/\.json$/i, ''))
 const menusOnly = flags.only === 'menu'
@@ -46,7 +46,7 @@ try {
   const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, reducedMotion: 'no-preference', ...pageLocale(flags) })
   await noScrollbarRoom(context)
   const page = await context.newPage()
-  try { await page.goto(target, { waitUntil: 'load', timeout: 45000 }) } catch (e) { fail(`Could not open ${target}: ${String(e?.message || e).split('\n')[0]}`, 4) }
+  try { await page.goto(target, { waitUntil: 'load', timeout: 45000 }) } catch (e) { fail(`Could not open ${served.shown}: ${String(e?.message || e).split('\n')[0]}`, 4) }
   await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {})
   await page.waitForTimeout(600)
 
@@ -354,24 +354,48 @@ try {
         const cs = getComputedStyle(el)
         if (!order || r.width < 40 || r.height < 40 || cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) < 0.05) continue
         el.setAttribute('data-mm-canvas', `${order}-${index}`)
-        list.push({ order, index, w: Math.round(r.width), h: Math.round(r.height) })
+        list.push({ order, index, w: Math.round(r.width), h: Math.round(r.height), cls: el.getAttribute('class') || undefined, label: el.getAttribute('aria-label') || undefined })
       }
+      // How many canvases each section holds in all: the build's stand-ins are matched by place when the count agrees.
+      for (const c of list) c.of = seen.get(c.order)
       return list
     }).catch(() => [])
-    for (const c of canvases.slice(0, 8)) {
+    // One flat colour packs to almost nothing: the scene was not drawn.
+    const flat = (bytes, w, h) => bytes.length < (w * h) / 150 + 400
+    for (const c of canvases.slice(0, 24)) {
+      const node = page.locator(`[data-mm-canvas="${c.order}-${c.index}"]`)
       try {
-        const node = page.locator(`[data-mm-canvas="${c.order}-${c.index}"]`)
         await node.scrollIntoViewIfNeeded({ timeout: 3000 })
         await page.waitForTimeout(900) // a scene starts drawing when it comes into view
         await mkdir(stillDir, { recursive: true })
-        c.picture = join(stillDir, `${String(c.order).padStart(2, '0')}-canvas-${c.index}.png`)
-        await node.screenshot({ path: c.picture, timeout: 8000 })
+        const file = join(stillDir, `${String(c.order).padStart(2, '0')}-canvas-${c.index}.png`)
+        // The canvas's own pixels, read in the frame the page has just drawn
+        // (a WebGL scene reads back empty at any other moment). Nothing that
+        // sits over the scene on the live page is in them, and the page is
+        // left as it was.
+        const own = await node.evaluate(el => new Promise((resolve) => {
+          requestAnimationFrame(() => { try { resolve({ url: el.toDataURL('image/png'), w: el.width, h: el.height }) } catch { resolve(null) } })
+          setTimeout(() => resolve(null), 1500)
+        })).catch(() => null)
+        let png = own?.url?.startsWith('data:image/png;base64,') ? Buffer.from(own.url.slice(22), 'base64') : null
+        if (png && flat(png, own.w, own.h)) png = null
+        if (png) await writeFile(file, png)
+        else {
+          // The browser would not hand them over (pictures from another site
+          // are drawn on it), or they were empty: a picture of that spot of
+          // the page instead, with whatever lies over it.
+          png = await node.screenshot({ path: file, timeout: 8000 })
+          c.shot = true
+          c.empty = flat(png, c.w, c.h) ? true : undefined
+        }
+        // Kept relative to this report, so the capture folder can be moved.
+        c.picture = relative(dirname(outBase), file).split(sep).join('/')
         stills.push(c)
       } catch {}
     }
   }
 
-  record = { target, probedAt: new Date().toISOString(), width, canvases: stills.length ? stills : undefined, only: menusOnly ? 'menu' : undefined, title: found.title, sections: menusOnly ? [] : found.sections.filter(s => s.order !== 0 || s.reveals || s.looping.length || s.pinned.length || s.videos || s.canvases || s.embeds || s.popups), hovers: found.hovers, clicks: found.clicks, hrefs: found.hrefs }
+  record = { target: served.shown, probedAt: new Date().toISOString(), width, canvases: stills.length ? stills : undefined, only: menusOnly ? 'menu' : undefined, title: found.title, sections: menusOnly ? [] : found.sections.filter(s => s.order !== 0 || s.reveals || s.looping.length || s.pinned.length || s.videos || s.canvases || s.embeds || s.popups), hovers: found.hovers, clicks: found.clicks, hrefs: found.hrefs }
   await mkdir(dirname(outBase), { recursive: true })
   await writeFile(`${outBase}.json`, JSON.stringify(record, null, 2))
 } finally {
@@ -385,17 +409,17 @@ const reacting = record.hovers.filter(h => h.changes?.length).length
 const opened = (...kinds) => { const all = record.clicks.filter(c => kinds.includes(c.kind)); return `${all.filter(c => c.works).length} of ${all.length}` }
 const lines = menusOnly
   ? [
-      `Menus of ${target} at ${width} px`,
+      `Menus of ${served.shown} at ${width} px`,
       `  ${opened('menu')} menu buttons open something`,
       `  ->  ${short(outBase)}.json`
     ]
   : [
-      `Behavior of ${target}`,
+      `Behavior of ${served.shown}`,
       `  on scroll: ${sum('reveals')} elements fade or slide in   looping animations: ${sum('looping')}   pinned: ${sum('pinned')}`,
       `  hover: ${reacting} of ${record.hovers.length} buttons and links react`,
       `  open: ${opened('accordion', 'tab')} accordion items and tabs respond   menus: ${opened('menu')} open`,
       `  not code: ${sum('videos')} videos, ${sum('canvases')} canvases, ${sum('embeds')} embeds   carousels: ${sum('carousels')}   forms: ${sum('forms')}`,
-      record.canvases?.length ? `  a still of ${record.canvases.length} canvas ${record.canvases.length === 1 ? 'scene' : 'scenes'}, as drawn here  ->  ${short(outBase)}-canvas/` : null,
+      record.canvases?.length ? `  a still of ${record.canvases.length} canvas ${record.canvases.length === 1 ? 'scene' : 'scenes'}, as drawn here${record.canvases.some(c => c.empty) ? ` (${record.canvases.filter(c => c.empty).length} came out empty)` : ''}  ->  ${short(outBase)}-canvas/` : null,
       `  ->  ${short(outBase)}.json`
     ]
 

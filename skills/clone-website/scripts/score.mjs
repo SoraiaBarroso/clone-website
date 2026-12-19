@@ -250,16 +250,35 @@ function colorsDiffer (a, b) {
 // The start of an issue that is worth a look even in a section over the mark:
 // the score barely moves when one line of text is missing from view.
 const UNSEEN = 'cannot be seen:'
-function facts (r, b) {
+// The start of an issue no change to the build wins back: the live page did
+// not load a picture in this run, or a script draws the part.
+const OUTSIDE = 'not the build:'
+const squash = t => norm(t).replace(/\s+/g, '')
+const quote = list => `${list.slice(0, 4).map(l => JSON.stringify(l.slice(0, 60))).join(', ')}${list.length > 4 ? ', ...' : ''}`
+function facts (r, b, moves) {
   const issues = []
   if (!r || !b) return issues
   const have = new Set((b.text || []).map(norm))
   const blob = norm((b.text || []).join(' '))
   const missing = (r.text || []).filter(l => !have.has(norm(l)) && !blob.includes(norm(l)))
-  if (missing.length) issues.push(`${missing.length} of ${r.text.length} text lines are not in the build: ${missing.slice(0, 4).map(l => JSON.stringify(l.slice(0, 60))).join(', ')}${missing.length > 4 ? ', ...' : ''}`)
+  // A line the build holds and does not show is another fault than a line it lacks.
+  const stowedB = squash((b.stowed || []).join(' '))
+  const hidden = stowedB ? missing.filter(l => stowedB.includes(squash(l))) : []
+  const gone = missing.filter(l => !hidden.includes(l))
+  if (gone.length) issues.push(`${gone.length} of ${r.text.length} text lines are not in the build: ${quote(gone)}`)
+  if (hidden.length) issues.push(`${hidden.length} of ${r.text.length} text lines are in the build's code but hidden (display: none, or inside a part that is closed): ${quote(hidden)}. The live page shows them at this width: show them in css/fixes.css, or open the part in js/site.js`)
+  // The other way round: the build shows what the live page keeps closed.
+  const stowedR = squash((r.stowed || []).join(' '))
+  const shown = new Set((r.text || []).map(norm))
+  const blobR = norm((r.text || []).join(' '))
+  const extra = stowedR ? (b.text || []).filter(l => !shown.has(norm(l)) && !blobR.includes(norm(l)) && stowedR.includes(squash(l))) : []
+  if (extra.length) issues.push(`${extra.length} text lines show in the build that the live page keeps hidden at this width: ${quote(extra)}. Hide them in css/fixes.css (a panel the capture caught open, or the other width's copy of a block)`)
   const liveUnseen = new Set((r.unseen || []).map(norm))
   const unseen = (b.unseen || []).filter(l => !liveUnseen.has(norm(l)))
-  if (unseen.length) issues.push(`${UNSEEN} ${unseen.length} text line${unseen.length > 1 ? 's are' : ' is'} in the build but fully transparent: ${unseen.slice(0, 4).map(l => JSON.stringify(l.slice(0, 60))).join(', ')}${unseen.length > 4 ? ', ...' : ''} (a state caught mid-animation: make it visible, or wire the script that shows it)`)
+  if (unseen.length) issues.push(`${UNSEEN} ${unseen.length} text line${unseen.length > 1 ? 's are' : ' is'} in the build but fully transparent: ${quote(unseen)} (${moves ? 'the live section plays an animation, so the live page may hide the same text at another moment: check it by eye before changing it' : 'a state caught mid-animation: make it visible, or wire the script that shows it'})`)
+  if (r.images?.broken?.length) issues.push(`${OUTSIDE} ${r.images.broken.length} image${r.images.broken.length > 1 ? 's' : ''} did not load on the live page in this run (${r.images.broken.slice(0, 2).join(', ')}), so the live picture has a gap there. Run "measure.mjs live" again before trusting this score`)
+  const undrawn = (r.canvases || 0) - (b.stills || 0)
+  if (undrawn > 0) issues.push(`${OUTSIDE} ${undrawn} of ${r.canvases} canvas scene${r.canvases > 1 ? 's' : ''} here ${undrawn > 1 ? 'have' : 'has'} no still in the build. A script draws them on the live page, so no CSS wins these points: put a picture in its place, or leave it and say so`)
   if (b.images?.broken?.length) issues.push(`${b.images.broken.length} images do not load: ${b.images.broken.slice(0, 3).join(', ')}`)
   if ((r.images?.count || 0) !== (b.images?.count || 0)) issues.push(`${b.images?.count || 0} images, the live section has ${r.images?.count || 0}`)
   if ((r.videos || 0) > (b.videos || 0)) issues.push(`${r.videos - (b.videos || 0)} video(s) missing`)
@@ -316,7 +335,7 @@ for (const s of results.sections) {
       const r = refByOrder.get(s.order); const b = buildByOrder.get(s.order)
       if (r?.hidden) issues.push('the live section was invisible when it was shot (a fade-in that never ran): shoot the live page again with --wait 2000 before trusting this score')
       if (r && b && (Math.abs(r.box.w - b.box.w) > 8 || Math.abs(r.box.x - b.box.x) > 8)) issues.push(`width: ${b.box.w} px starting ${b.box.x} px from the left, live is ${r.box.w} px starting at ${r.box.x} (a page container or its side padding is missing or different)`)
-      issues.push(...facts(r, b))
+      issues.push(...facts(r, b, r?.moves || b?.moves))
     }
   }
   let picture

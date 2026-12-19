@@ -24,7 +24,7 @@
 // the window's edge is cut off again.
 import { readFile, writeFile, mkdir, cp, copyFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { fail, inheritedTextRule, parseArgs, rewriteAssets, scopeCss, short } from './lib.mjs'
@@ -56,7 +56,7 @@ const shot = async (name) => {
   const found = (j.sections || []).filter(x => x.found && !x.hidden).sort((a, b) => a.order - b.order)
   const gaps = new Map()
   for (let i = 1; i < found.length; i++) if (found[i].order === found[i - 1].order + 1) gaps.set(found[i].order, found[i].box.y - (found[i - 1].box.y + found[i - 1].box.h))
-  return { width: j.width, inner: j.inner || j.width, byOrder: new Map(found.map(x => [x.order, x.box])), adrift: new Set(found.filter(x => x.adrift).map(x => x.order)), gaps, overflowX: j.overflowX || 0 }
+  return { width: j.width, inner: j.inner || j.width, byOrder: new Map(found.map(x => [x.order, x.box])), adrift: new Set(found.filter(x => x.adrift).map(x => x.order)), pins: new Map(found.filter(x => x.pin).map(x => [x.order, x.pin])), gaps, overflowX: j.overflowX || 0 }
 }
 const wide = await shot('live-1440')
 const phone = await shot('live-390')
@@ -133,17 +133,54 @@ function placement (order, big, small) {
 const stills = existsSync(join(capture, 'shots', 'live-behavior.json')) ? (JSON.parse(await readFile(join(capture, 'shots', 'live-behavior.json'), 'utf8')).canvases || []) : []
 let stood = 0
 let anchored = 0
+let pinned = 0
+const pinnedWide = new Set()
+// Sections whose own root carries the marker (the wrapper holds one element).
+const rootedOrders = new Set()
+// Phone gutters set on the section's root, and wrapper paddings taken back.
+let regut = 0
+let unpadded = 0
 const loose = []
+// The API hands a canvas back as an <img> holding what the canvas showed in its
+// own browser (often nothing: a scene drawn by WebGL reads back empty), with
+// the canvas's attributes kept. A still goes onto the stand-in with the same
+// class, or the one in the same place when the section has as many as the live
+// page had canvases.
+const STANDIN = /<canvas(?=[\s>])[^>]*>|<img\b[^>]*\bsrc="data:image\/png;base64,[^"]*"[^>]*>/g
+const attrOf = (tag, name) => (new RegExp(`\\b${name}="([^"]*)"`).exec(tag.replace(/\bsrc="data:[^"]*"/, '')) || [])[1]
 const standIn = async (code, order) => {
-  for (const c of stills.filter(x => x.order === order && x.picture && existsSync(x.picture))) {
+  const mine = stills.filter(x => x.order === order && x.picture && !x.empty).map(x => ({ ...x, file: isAbsolute(x.picture) ? x.picture : join(capture, 'shots', x.picture) })).filter(x => existsSync(x.file))
+  if (!mine.length) return code
+  const spots = [...code.matchAll(STANDIN)].map(m => ({ at: m.index, tag: m[0], cls: attrOf(m[0], 'class'), label: attrOf(m[0], 'aria-label') }))
+  // By its label, then its class (the API may rename classes), then by place:
+  // either the section has a stand-in for every canvas the live page had, or
+  // what is left over on both sides is the same number.
+  const pair = new Map()
+  const free = () => spots.map((s, k) => k).filter(k => ![...pair.values()].includes(k))
+  for (const key of ['label', 'cls']) {
+    for (const c of mine) {
+      if (pair.has(c) || !c[key]) continue
+      const k = free().find(k => spots[k][key] === c[key])
+      if (k !== undefined) pair.set(c, k)
+    }
+  }
+  for (const c of mine) if (!pair.has(c) && spots.length === c.of && free().includes(c.index - 1)) pair.set(c, c.index - 1)
+  const rest = mine.filter(c => !pair.has(c))
+  if (rest.length && rest.length === free().length) free().forEach((k, n) => pair.set(rest[n], k))
+  const swaps = []
+  for (const c of mine) {
     const name = `canvas-${order}-${c.index}.png`
     await mkdir(join(out, 'assets'), { recursive: true })
-    await copyFile(c.picture, join(out, 'assets', name))
-    let n = 0
-    let done = false
-    code = code.replace(/<canvas(?=[\s>])/g, (m) => (++n === c.index ? (done = true, `<canvas data-mm-still="${order}-${c.index}"`) : m))
-    if (done) { stood++; pageRules.push(`canvas[data-mm-still="${order}-${c.index}"]{background:url(../assets/${name}) center / 100% 100% no-repeat}`) } else loose.push(`assets/${name} (section ${order}, ${c.w} x ${c.h} px)`)
+    await copyFile(c.file, join(out, 'assets', name))
+    if (!pair.has(c)) { loose.push(`assets/${name} (section ${order}, ${c.w} x ${c.h} px)`); continue }
+    stood++
+    const spot = spots[pair.get(c)]
+    if (spot.tag.startsWith('<canvas')) {
+      swaps.push([spot, spot.tag.replace('<canvas', `<canvas data-mm-still="${order}-${c.index}"`)])
+      pageRules.push(`canvas[data-mm-still="${order}-${c.index}"]{background:url(../assets/${name}) center / 100% 100% no-repeat}`)
+    } else swaps.push([spot, spot.tag.replace(/\bsrc="data:image\/png;base64,[^"]*"/, `src="assets/${name}" data-mm-still="${order}-${c.index}"`)])
   }
+  for (const [spot, tag] of swaps.sort((x, y) => y[0].at - x[0].at)) code = code.slice(0, spot.at) + tag + code.slice(spot.at + spot.tag.length)
   return code
 }
 
@@ -163,6 +200,7 @@ for (const s of page.sections) {
   }
   // The marker goes on the section's own root, so its measured box is the section's, not the wrapper's.
   const rooted = /^\s*<[a-zA-Z][\w-]*(?=[\s>])/.test(code)
+  if (rooted) rootedOrders.add(s.order)
   if (rooted) code = code.replace(/^(\s*<[a-zA-Z][\w-]*)/, `$1 data-mm-section="${s.order}"`)
   wrapperRules(s.order, css)
   if (flags['no-tune']) placement(s.order, null, null)
@@ -183,11 +221,29 @@ const host = new URL(page.url).hostname.replace(/^www\./, '')
 // The page head, from the live page: title, description, language, icon, social image.
 const head = liveShot?.head || {}
 const mediaIndex = existsSync(join(capture, 'media', 'media.json')) ? JSON.parse(await readFile(join(capture, 'media', 'media.json'), 'utf8')) : null
+// The icon and the social image sit in no section. When the capture ran
+// without the media step they are fetched here, from the address the live
+// page's head gave.
+const fetched = async (url) => {
+  try {
+    const u = new URL(url)
+    if (!/^https?:$/.test(u.protocol)) return null
+    const res = await fetch(u, { signal: AbortSignal.timeout(8000), redirect: 'follow' })
+    const kind = res.headers.get('content-type') || ''
+    if (!res.ok || !/^image\//i.test(kind)) return null
+    const bytes = Buffer.from(await res.arrayBuffer())
+    if (!bytes.length || bytes.length > 3_000_000) return null
+    const name = `head-${basename(u.pathname).replace(/[^\w.-]/g, '').slice(-48) || 'image'}`
+    await mkdir(join(out, 'assets'), { recursive: true })
+    await writeFile(join(out, 'assets', name), bytes)
+    return `assets/${name}`
+  } catch { return null }
+}
 const localOf = async (url) => {
   if (!url) return null
   if (map[url]) return `assets/${map[url]}`
   const hit = (mediaIndex?.images || []).find(i => i.url === url && i.file)
-  if (!hit) return null
+  if (!hit) return fetched(url)
   const name = basename(hit.file)
   await mkdir(join(out, 'assets'), { recursive: true })
   await copyFile(join(capture, hit.file), join(out, 'assets', name)).catch(() => {})
@@ -196,7 +252,9 @@ const localOf = async (url) => {
 const headTags = []
 if (head.description) headTags.push(`  <meta name="description" content="${esc(head.description)}">`)
 if (head.themeColor) headTags.push(`  <meta name="theme-color" content="${esc(head.themeColor)}">`)
-for (const icon of head.icons || []) {
+// No icon named in the head: browsers then ask the site's root for favicon.ico.
+const icons = head.icons?.length ? head.icons : [{ rel: 'icon', href: new URL('/favicon.ico', page.url).href }]
+for (const icon of icons) {
   const file = await localOf(icon.href)
   if (file) headTags.push(`  <link rel="${esc(icon.rel)}" href="${file}"${icon.sizes ? ` sizes="${esc(icon.sizes)}"` : ''}${icon.type ? ` type="${esc(icon.type)}"` : ''}>`)
 }
@@ -240,15 +298,69 @@ if (wide && !flags['no-tune']) {
     // An absolutely placed part whose anchor sat above the section on the live
     // page: here it would answer to the page and land at its top. Only those
     // wrappers become the anchor, the others stay as the live page had them.
+    // A sticky root holds on only as far as its wrapper reaches, and the
+    // wrapper ends where the section does: the wrapper takes the pin instead.
+    const pinRule = p => `position:sticky;top:${/^-?[\d.]+px$/.test(p.top) ? p.top : '0px'};z-index:${/^-?\d+$/.test(p.z) ? p.z : 10}`
+    for (const s of page.sections) {
+      const p = wide?.pins.get(s.order)
+      const q = phone?.pins.get(s.order)
+      if (!rootedOrders.has(s.order) || (!p && !q)) continue
+      pinned++
+      if (p) pinnedWide.add(s.order)
+      if (p) pageRules.push(`.mm-wrap-${s.order}{${pinRule(p)}}`)
+      if (phone && !q) phoneRules.push(`.mm-wrap-${s.order}{position:static}`)
+      else if (q && (!p || pinRule(p) !== pinRule(q))) phoneRules.push(`.mm-wrap-${s.order}{${pinRule(q)}}`)
+    }
     for (const s of page.sections) {
       if (!big.adrift.has(s.order) && !small?.adrift.has(s.order)) continue
       anchored++; moved++
-      pageRules.push(`.mm-wrap-${s.order}{position:relative}`)
+      if (!pinnedWide.has(s.order)) pageRules.push(`.mm-wrap-${s.order}{position:relative}`)
     }
+    const firstSmall = small
     if (moved || clipped) {
       await writePageCss()
       big = await measure(1440)
       small = phone ? await measure(390) : null
+    }
+    // Check the phone width against that second shot. A wrapper padding that
+    // left its section further from the live box is taken back. A section whose
+    // own gutter is wrong at this width (written for the desktop: 24 px a side
+    // where the live phone page has 8) gets the live box on its root instead.
+    // A third shot decides: of "no rule", "padding" and "root", the nearest stays.
+    if (phone && small && firstSmall) {
+      const dist = (a, b) => (a && b ? Math.abs(a.x - b.x) + Math.abs(a.w - b.w) : Infinity)
+      const tries = []
+      for (const s of page.sections) {
+        const live = phone.byOrder.get(s.order)
+        const now = dist(small.byOrder.get(s.order), live)
+        if (!live || now <= 4 || now === Infinity) continue
+        const cls = `.mm-wrap-${s.order}`
+        const right = phone.inner - live.x - live.w
+        const fits = live.x >= 0 && right >= -1
+        const root = rootedOrders.has(s.order) && fits ? `${cls}{padding-inline:0}${cls} > [data-mm-section="${s.order}"]{margin-inline:${live.x}px ${Math.max(0, right)}px;width:auto;max-width:none}` : null
+        const padAt = phoneRules.findIndex(r => r.startsWith(`${cls}{padding-inline:`))
+        const t = { order: s.order, cls, live, root, pad: padAt >= 0 ? phoneRules[padAt] : null, before: dist(firstSmall.byOrder.get(s.order), live), now }
+        if (!t.root && t.before >= t.now) continue
+        if (padAt >= 0) phoneRules.splice(padAt, 1)
+        if (t.root) phoneRules.push(t.root)
+        // The desktop container rule can carry the padding too: off for this try.
+        else if (pageRules.some(r => r.startsWith(`${cls}{max-width:`) && r.includes('padding-inline:'))) { t.zero = `${cls}{padding-inline:0}`; phoneRules.push(t.zero) }
+        tries.push(t)
+      }
+      if (tries.length) {
+        await writePageCss()
+        const third = await measure(390)
+        for (const t of tries) {
+          const after = dist(third.byOrder.get(t.order), t.live)
+          // Nearer than what the second shot had: the try stays.
+          if (after < t.now) { if (t.root) regut++; else unpadded++; continue }
+          const added = t.root || t.zero
+          if (added) phoneRules.splice(phoneRules.indexOf(added), 1)
+          if (t.pad) phoneRules.push(t.pad)
+        }
+        await writePageCss()
+        small = await measure(390)
+      }
     }
     for (const [order, liveGap] of wide.gaps) {
       const d = liveGap - (big.gaps.get(order) ?? liveGap)
@@ -262,4 +374,4 @@ if (wide && !flags['no-tune']) {
     tuned = `space between sections not checked (${String(e?.stderr || e?.message || e).split('\n').find(Boolean)?.slice(0, 120)})`
   }
 }
-console.log(`Assembled ${page.sections.length} sections  ->  ${short(join(out, 'index.html'))}\n  ${links.length} stylesheets in css/, ${Object.keys(map).length} asset files in assets/\n  your changes go in css/fixes.css and js/site.js (kept when this runs again)${inherited ? `\n  text settings the live page sets on its root, given to every section: ${inherited}` : ''}\n  ${wide ? `each section's styles limited to its own wrapper (.mm-wrap-N)${pageColor && pageColor !== liveBody ? `; page background ${pageColor}, painted by a wrapper on the live page` : ''}${backed ? `; ${backed} wrappers given the color behind them` : ''}${queried ? `; ${queried} wrappers stand in for the container their @container rules answer to` : ''}${stood || loose.length ? `\n  ${stood ? `${stood} canvas ${stood === 1 ? 'scene shows' : 'scenes show'} a still of the live one (the drawing is a script and is not rebuilt)` : ''}${loose.length ? `${stood ? '; ' : ''}no canvas tag in the code for ${loose.join(', ')}: place the picture where the scene was` : ''}` : ''}\n  ${contained} sections placed in the container measured on the live page (the others bring their own)${tuned ? `; ${tuned}` : ''}${anchored ? `; ${anchored} wrapper${anchored > 1 ? 's' : ''} made the anchor of an absolutely placed part` : ''} (css/page.css)${phone ? '' : '; no live-390 shot, so nothing set for small screens'}` : 'no live-1440 shot yet: sections span the whole window (shoot the live page first, then run this again)'}\nMeasure it:  node measure.mjs build "${short(capture)}" "${short(join(out, 'index.html'))}"`)
+console.log(`Assembled ${page.sections.length} sections  ->  ${short(join(out, 'index.html'))}\n  ${links.length} stylesheets in css/, ${Object.keys(map).length} asset files in assets/\n  your changes go in css/fixes.css and js/site.js (kept when this runs again)${inherited ? `\n  text settings the live page sets on its root, given to every section: ${inherited}` : ''}\n  ${wide ? `each section's styles limited to its own wrapper (.mm-wrap-N)${pageColor && pageColor !== liveBody ? `; page background ${pageColor}, painted by a wrapper on the live page` : ''}${backed ? `; ${backed} wrappers given the color behind them` : ''}${queried ? `; ${queried} wrappers stand in for the container their @container rules answer to` : ''}${stood || loose.length ? `\n  ${stood ? `${stood} canvas ${stood === 1 ? 'scene shows' : 'scenes show'} a still of the live one (the drawing is a script and is not rebuilt)` : ''}${loose.length ? `${stood ? '; ' : ''}no place in the code for ${loose.join(', ')}: put the picture where the scene was` : ''}` : ''}\n  ${contained} sections placed in the container measured on the live page (the others bring their own)${tuned ? `; ${tuned}` : ''}${anchored ? `; ${anchored} wrapper${anchored > 1 ? 's' : ''} made the anchor of an absolutely placed part` : ''}${pinned ? `; ${pinned} wrapper${pinned > 1 ? 's' : ''} pinned like the sticky section inside (it follows the page down)` : ''}${regut ? `; ${regut} section${regut > 1 ? 's' : ''} given the live page's side margins at 390 px (the captured ones were the desktop's)` : ''}${unpadded ? `; ${unpadded} phone padding${unpadded > 1 ? 's' : ''} taken back after a second look` : ''} (css/page.css)${phone ? '' : '; no live-390 shot, so nothing set for small screens'}` : 'no live-1440 shot yet: sections span the whole window (shoot the live page first, then run this again)'}\nMeasure it:  node measure.mjs build "${short(capture)}" "${short(join(out, 'index.html'))}"`)

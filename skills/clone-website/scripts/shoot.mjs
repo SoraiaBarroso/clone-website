@@ -13,15 +13,14 @@
 //   otherwise              elements carrying data-mm-section="<order>" (your build),
 //                          or the top-level blocks of reference.html
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { fail, launchBrowser, parseArgs, short, pageLocale, noScrollbarRoom } from './lib.mjs'
+import { fail, launchBrowser, parseArgs, short, pageLocale, noScrollbarRoom, openTarget } from './lib.mjs'
 
 const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'no-watch'])
 if (flags.help || !rest[0] || !flags.out) fail('Usage: node shoot.mjs <url | file.html> --out <path without extension> [--width 1440] [--sections <page.json>] [--wait <ms>]', flags.help ? 0 : 1)
 
-const target = /^https?:\/\//i.test(rest[0]) ? rest[0] : existsSync(rest[0]) ? pathToFileURL(resolve(rest[0])).href : fail(`Not a web address or an existing file: ${rest[0]}`)
+const served = await openTarget(rest[0])
+const target = served.url
 const width = Math.max(320, Math.min(2560, Number(flags.width || 1440)))
 const outBase = resolve(String(flags.out).replace(/\.(png|json)$/i, ''))
 const MAX_HEIGHT = 16000
@@ -42,13 +41,14 @@ try {
   // Aborted requests are the page's own doing (a video it stopped loading, a call it cancelled), not a broken address.
   page.on('requestfailed', r => { if (failedRequests.length < 20 && !/^data:/.test(r.url()) && !/ERR_ABORTED/.test(r.failure()?.errorText || '')) failedRequests.push({ url: r.url().slice(0, 200), error: r.failure()?.errorText || 'failed' }) })
   page.on('response', r => { if (r.status() >= 400 && failedRequests.length < 20) failedRequests.push({ url: r.url().slice(0, 200), error: `HTTP ${r.status()}` }) })
-  page.on('console', m => { if (m.type() === 'error' && consoleErrors.length < 10) consoleErrors.push(m.text().slice(0, 200)) })
+  // "Failed to load resource" is the browser's note for a file that did not load: counted above, not a script error.
+  page.on('console', m => { if (m.type() === 'error' && consoleErrors.length < 10 && !/^Failed to load resource/.test(m.text())) consoleErrors.push(m.text().slice(0, 200)) })
   page.on('pageerror', e => { if (consoleErrors.length < 10) consoleErrors.push(String(e?.message || e).slice(0, 200)) })
 
   try {
     await page.goto(target, { waitUntil: 'load', timeout: 45000 })
   } catch (e) {
-    fail(`Could not open ${target}: ${String(e?.message || e).split('\n')[0]}`, 4)
+    fail(`Could not open ${served.shown}: ${String(e?.message || e).split('\n')[0]}`, 4)
   }
   await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {})
 
@@ -164,11 +164,15 @@ try {
     const sections = groups.map((g) => {
       if (!g.els.length) return { order: g.order, label: g.label, found: false }
       let top = Infinity; let bottom = -Infinity; let left = Infinity; let right = -Infinity
+      // Where the section's content ends when it runs past the root's own box
+      // (a root as tall as the window, its content flowing on below it).
+      let flow = -Infinity
       for (const el of g.els) {
         const r = el.getBoundingClientRect()
         if (!r.width && !r.height) continue
         top = Math.min(top, r.top + scrollY); bottom = Math.max(bottom, r.bottom + scrollY)
         left = Math.min(left, r.left + scrollX); right = Math.max(right, r.right + scrollX)
+        if (el.scrollHeight > r.height + 8 && getComputedStyle(el).overflowY === 'visible') flow = Math.max(flow, r.top + scrollY + el.scrollHeight)
       }
       if (!Number.isFinite(top)) return { order: g.order, label: g.label, found: false }
       const lines = []
@@ -185,6 +189,9 @@ try {
       // is fully transparent. On a build that is usually a state the capture
       // caught mid-animation (a word that rotates, a block waiting to fade in).
       const unseen = []
+      // Text that is in the code and takes no room: display: none, a closed
+      // panel, the other width's copy of a block.
+      const stowed = []
       // How each line of text is set: its size and line height. A line height
       // the sections inherit from the page shows here and nowhere else.
       const type = []
@@ -205,8 +212,8 @@ try {
           const host = node.parentElement
           if (line.length < 2 || !host || /^(script|style|noscript|template)$/i.test(host.tagName)) continue
           const cs = getComputedStyle(host)
-          if (cs.display === 'none' || cs.visibility === 'hidden') continue
           const r = host.getBoundingClientRect()
+          if (cs.display === 'none' || cs.visibility === 'hidden' || (!r.width && !r.height)) { if (stowed.length < 150) stowed.push(line.slice(0, 200)); continue }
           // 1 px boxes are text kept for screen readers, hidden on purpose
           if (r.width < 3 || r.height < 3) continue
           const key = line.slice(0, 50).toLowerCase()
@@ -215,6 +222,9 @@ try {
         }
       }
       const imgs = g.els.flatMap(el => [...(el.matches('img') ? [el] : []), ...el.querySelectorAll('img')])
+      // Scenes a script draws, and the stills a build shows in their place.
+      const drawn = g.els.flatMap(el => [...el.querySelectorAll('canvas')]).filter(c => { const r = c.getBoundingClientRect(); const cs = getComputedStyle(c); return r.width >= 40 && r.height >= 40 && cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) >= 0.05 }).length
+      const stills = g.els.reduce((n, el) => n + el.querySelectorAll('[data-mm-still]').length, 0)
       const broken = imgs.filter(i => i.complete && !i.naturalWidth && i.getAttribute('src')).map(i => i.currentSrc || i.src).slice(0, 6)
       const families = new Set()
       let checked = 0
@@ -244,14 +254,24 @@ try {
         label: clean(label).slice(0, 80),
         found: true,
         box: { x: Math.round(left), y: Math.round(top), w: Math.round(right - left), h: Math.round(bottom - top) },
+        flow: flow > bottom + 8 ? Math.round(flow) : undefined,
         text: lines,
         unseen: unseen.length ? unseen : undefined,
+        stowed: stowed.length ? stowed : undefined,
+        canvases: drawn || undefined,
+        stills: stills || undefined,
         type,
         images: { count: imgs.length, broken },
         videos: g.els.reduce((n, el) => n + el.querySelectorAll('video').length, 0),
         fonts: [...families].filter(Boolean),
         heading,
         background: rgb(getComputedStyle(g.els[0]).backgroundColor),
+        // A section whose own root is sticky (a header that follows the page down).
+        pin: (() => {
+          if (g.els.length !== 1) return undefined
+          const cs = getComputedStyle(g.els[0])
+          return cs.position === 'sticky' ? { top: cs.top, z: cs.zIndex } : undefined
+        })(),
         // The color an element above the section paints behind it: a dark page
         // often keeps its color on a wrapper, not on <body>.
         backdrop: (() => {
@@ -287,6 +307,23 @@ try {
       }
     })
     const doc = document.documentElement
+    // A section whose content runs on below its root's box, into room no other
+    // section starts in, is as tall as that content: svelte.dev's main block is
+    // one window tall and holds the whole 3,400 px page.
+    const pageHeight = Math.max(doc.scrollHeight, document.body.scrollHeight)
+    // Never into room another section covers: a header's hidden dropdown also
+    // runs past its box, over the section below it.
+    const before = sections.filter(o => o.found).map(o => ({ of: o, y: o.box.y, end: o.box.y + o.box.h }))
+    for (const sec of sections) {
+      if (!sec.found || !sec.flow) { if (sec.found) delete sec.flow; continue }
+      const end = sec.box.y + sec.box.h
+      const others = before.filter(o => o.of !== sec)
+      const covered = others.some(o => o.y < end - 1 && o.end > end + 8)
+      const next = Math.min(pageHeight, ...others.filter(o => o.y >= end - 1).map(o => o.y))
+      const to = covered ? end : Math.min(sec.flow, next)
+      if (to > end + 8) { sec.box.h = to - sec.box.y; sec.spills = true }
+      delete sec.flow
+    }
     return {
       how,
       sections,
@@ -400,7 +437,7 @@ try {
 
   const found = measured.sections.filter(s => s.found).length
   const record = {
-    target,
+    target: served.shown,
     shotAt: new Date().toISOString(),
     width,
     height,
@@ -422,7 +459,7 @@ try {
   await writeFile(`${outBase}.json`, JSON.stringify(record, null, 2))
 
   const out = [
-    `Shot ${target}`,
+    `Shot ${served.shown}`,
     `  ${width} x ${height} px  ->  ${short(outBase)}.png`,
     `  sections: ${found}${measured.sections.length !== found ? ` of ${measured.sections.length}` : ''} located (${measured.how})`,
     measured.overflowX ? `  the page is ${measured.overflowX} px wider than the window (sideways scroll)` : null,

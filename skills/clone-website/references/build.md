@@ -138,10 +138,12 @@ measure the first pass before believing them:
   not loaded.** Add the `@font-face` rules (`design/fonts.css`) and check the font paths.
 - **Blocks with no background, size or position.** A Tailwind-format capture without one
   of its custom rules (above). Switch to `html`.
-- **A section is much shorter than live and whole lines of its text are missing.** It was
-  over the API's 400 elements per section and came back cut. Capture the missing part by
-  itself: `/v1/code` with the selector of the block that holds the missing text (the
-  live page's own id or class for it), and place it after the section.
+- **A section is much shorter than live and whole lines of its text are missing.** The
+  capture asks for every section whole (`full=true`), which holds up to 1,500 elements.
+  A section over that comes back cut, and `page.json` marks it `truncated`. Capture the
+  missing part by itself: `/v1/code` with `full=true` and the selector of the block that
+  holds the missing text (the live page's own id or class for it), and place it after
+  the section.
 - **A section is much taller and its content is stacked.** A grid or flex parent was lost
   when a section made of several sibling blocks was returned as a group. Look at the
   picture, restore the columns on the wrapper.

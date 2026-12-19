@@ -1,7 +1,8 @@
 // Shared helpers for the clone-website scripts. Node 18+, no dependencies.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms))
@@ -245,4 +246,31 @@ export async function noScrollbarRoom (context) {
     add()
     document.addEventListener('DOMContentLoaded', add)
   })
+}
+
+// A build given as a file is measured the way it will be served: over HTTP,
+// from its own folder, on this machine only. Opened as file:// a page loses
+// what a browser refuses there (CSS mask images, fonts and fetches from
+// origin "null"), and a path that starts with / points at the disk's root.
+const MIME = { html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', avif: 'image/avif', gif: 'image/gif', ico: 'image/x-icon', woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf', mp4: 'video/mp4', webm: 'video/webm', mp3: 'audio/mpeg', wav: 'audio/wav', lottie: 'application/zip', txt: 'text/plain; charset=utf-8' }
+export async function openTarget (arg) {
+  if (/^https?:\/\//i.test(arg || '')) return { url: arg, shown: arg }
+  if (!arg || !existsSync(arg)) fail(`Not a web address or an existing file: ${arg}`)
+  const file = resolve(arg)
+  const root = statSync(file).isDirectory() ? file : dirname(file)
+  const server = createServer((req, res) => {
+    let path
+    try { path = decodeURIComponent(new URL(req.url, 'http://x').pathname) } catch { res.writeHead(400); res.end(); return }
+    let on = resolve(root, '.' + path)
+    // Nothing outside the build's folder is served.
+    if (on !== root && !on.startsWith(root + sep)) { res.writeHead(403); res.end(); return }
+    if (existsSync(on) && statSync(on).isDirectory()) on = join(on, 'index.html')
+    if (!existsSync(on)) { res.writeHead(404); res.end(); return }
+    res.writeHead(200, { 'Content-Type': MIME[extname(on).slice(1).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-store' })
+    res.end(readFileSync(on))
+  })
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
+  server.unref()
+  const name = statSync(file).isDirectory() ? '' : basename(file)
+  return { url: `http://127.0.0.1:${server.address().port}/${encodeURIComponent(name)}`, shown: short(file), close: () => server.close() }
 }

@@ -82,6 +82,17 @@ Both sides are shot without scrollbar room, so a live page that reserves it
 (`scrollbar-gutter: stable`) is measured at the full window width like the build, and
 known cookie-consent containers are hidden before the picture, with nothing clicked.
 
+A section is measured to the end of its content, not only of its root's box: a root that
+is one window tall while its content runs on below it (`spills` in the shot's json) is as
+tall as that content, as long as no other section covers that room. Without this a page
+whose main block is `height: 100vh` scored as if the build were three times too tall.
+
+`shoot.mjs` and `behavior.mjs` take a file path as well as an address. A file is not
+opened from disk: the script serves its folder on `http://127.0.0.1:<port>/` for the
+length of the run, the way a real server would. Opened from disk, a page cannot load
+CSS mask images, and an address that starts at the root (`/img/x.svg`) points at the
+drive. A file that is missing then shows as a failed request with its 404.
+
 `score.mjs` also takes a plain image on either side (for example `shots/live-api.webp`);
 the page is then compared in 800 px strips from the top.
 

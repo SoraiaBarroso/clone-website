@@ -21,7 +21,7 @@ npx skills add SoraiaBarroso/clone-website
 - Loop two, the behavior: the live page's menus, tabs and accordions are opened and
   recorded (their text, their links, a picture of each one open), and the agent wires
   the build until each one opens the same way
-- Measured on 24 well-known homepages: 9 start at 90% or above on the first pass, 16 at
+- Measured on 24 well-known homepages: 11 start at 90% or above on the first pass, 18 at
   80% or above, before the agent fixes anything. Every result is below, the low ones too
 - Free and open source. A free API key runs it
 
@@ -103,7 +103,11 @@ This skill removes the guessing:
    section under the mark it says what is off (a missing container, a font that did not
    load, 40 px of extra height, a line of text that is gone or transparent) and writes a
    side-by-side picture with the differing pixels marked. The agent fixes the worst
-   section and measures again.
+   section and measures again. The build script does the first round itself from the
+   live page's measured boxes: each section's container, its side margins at phone
+   width, the space between sections, a header that stays pinned, and a still for the
+   canvas scenes it could read (up to 24 a page). A line that starts with "not the build:" names what no fix can win
+   back, such as a picture the live page did not load.
 3. **Behavior is a loop too.** A second script opens every menu, tab and accordion item
    of the live page, at desktop width and behind the phone menu button, and keeps what
    each one showed: the text, a menu's links with their addresses, and a picture of it
@@ -143,18 +147,16 @@ Five pages in detail:
 |---|---|---|---|---|
 | miromiro.app | 15 | 100%, 15 of 15 at 90+ | 99%, 14 of 14 | 3 parts |
 | vuejs.org | 5 | 100%, 5 of 5 | 100%, 5 of 5 | 2 parts |
-| astro.build | 11 | 98%, 9 of 11 | 96%, 9 of 11 | 4 parts |
-| getbootstrap.com | 3 | 92%, 2 of 3 | 85%, 1 of 3 | 2 parts |
-| pocketui.app | 12 | 90%, 8 of 10 | 83%, 6 of 11 | 2 parts |
+| astro.build | 11 | 96%, 8 of 11 | 94%, 8 of 11 | 4 parts |
+| getbootstrap.com | 3 | 92%, 2 of 3 | 91%, 2 of 3 | 2 parts |
+| pocketui.app | 12 | 90%, 8 of 10 | 81%, 5 of 10 | 2 parts |
 
 - The match is 60% where things sit and 40% how the pixels look, per section, weighted by
   section height. The pass mark is 90.
 - Left to wire are the menus, tabs and accordions the live page opens with a script. The
   report hands each one to the agent with what it showed on the live page.
-- On pocketui.app two sections play a product demo (one at phone width). A section that a
-  script keeps moving is set aside and compared by eye, so its figures are over the
-  sections that hold still. Its weak section is a pricing table over the API's size limit
-  for one section.
+- On pocketui.app two sections play a product demo. A section that a script keeps moving
+  is set aside and compared by eye, so its figures are over the sections that hold still.
 - The phone figure of getbootstrap.com moves with the ad the live page shows that day.
 - One run takes 2 to 7 minutes: capture, pictures at two widths, both comparisons and the
   behavior check.
@@ -163,28 +165,29 @@ Five pages in detail:
 
 | Page | Desktop | Phone | | Page | Desktop | Phone |
 |---|---|---|---|---|---|---|
-| lemonsqueezy.com | 97% | 94% | | railway.com | 86% | 68% |
-| shopify.com | 96% | 47% | | raycast.com | 86% | 66% |
-| resend.com | 96% | 88% | | mintlify.com | 86% | 61% |
-| react.dev | 94% | 94% | | cal.com | 85% | 55% |
-| supabase.com | 94% | 93% | | dub.co | 81% | 69% |
+| svelte.dev | 99% | 72% | | vercel.com | 88% | 83% |
+| resend.com | 98% | 96% | | webflow.com | 88% | 70% |
+| lemonsqueezy.com | 97% | 94% | | raycast.com | 87% | 65% |
+| shopify.com | 97% | 47% | | mintlify.com | 87% | 63% |
+| supabase.com | 95% | 94% | | framer.com | 86% | 57% |
+| react.dev | 94% | 94% | | cal.com | 85% | 75% |
 | linear.app | 94% | 91% | | tailwindcss.com | 79% | 76% |
-| nextjs.org | 94% | 89% | | clerk.com | 69% | 73% |
-| neon.com | 92% | 90% | | framer.com | 67% | 39% |
-| figma.com | 92% | 62% | | laravel.com | 67% | 57% |
-| vercel.com | 88% | 83% | | stripe.com | 63% | 28% |
-| webflow.com | 88% | 71% | | posthog.com | 32% | 46% |
-| | | | | svelte.dev | 30% | 19% |
-| | | | | notion.com | 17% | 20% |
+| nextjs.org | 94% | 89% | | clerk.com | 71% | 71% |
+| dub.co | 93% | 91% | | stripe.com | 67% | 37% |
+| neon.com | 92% | 90% | | laravel.com | 64% | 56% |
+| figma.com | 92% | 62% | | posthog.com | 47% | 70% |
+| railway.com | 89% | 55% | | notion.com | 17% | 22% |
 
-Desktop: 9 of 24 at 90% or above, 16 at 80% or above, the middle result is 86%. Phone
-width starts lower: the middle result is 69%.
+Desktop: 11 of 24 at 90% or above, 18 at 80% or above, the middle result is 89%. Phone
+width starts lower: the middle result is 72%, and 7 of 24 start at 90% or above.
 
-The low ones, and why: framer.com has a section that pins while you scroll. stripe.com
-was shown to our machine in another language than the API read, so the two pages do not
-hold the same text. posthog.com is one desktop-like app, not a page of sections. On
-svelte.dev the whole page sits in one window-height section. notion.com showed our
-machine another version of the page than the API read.
+The low ones, and why. stripe.com was shown to our machine in another language than the
+API read, so the two pages do not hold the same text. posthog.com is one desktop-like
+app, not a page of sections, and larger than the API returns in one section. notion.com
+showed our machine another version of the page than the API read. Where the phone figure
+is far under the desktop one (shopify.com, figma.com, railway.com), the cause is mostly
+spacing the live page sets through a variable that changes with the window: the capture
+holds its desktop value, and the report names the section and the difference.
 
 Five pages are not a benchmark. Pages with canvas scenes, heavy scripted motion or unusual
 layouts start lower, and the report shows exactly where.
