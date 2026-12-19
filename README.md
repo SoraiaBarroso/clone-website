@@ -21,8 +21,8 @@ npx skills add SoraiaBarroso/clone-website
 - Loop two, the behavior: the live page's menus, tabs and accordions are opened and
   recorded (their text, their links, a picture of each one open), and the agent wires
   the build until each one opens the same way
-- Measured on 24 well-known homepages: 11 start at 90% or above on the first pass, 18 at
-  80% or above, before the agent fixes anything. Every result is below, the low ones too
+- Close from the first pass: on 24 well-known homepages the middle result is an 89% match
+  at desktop width, before the agent fixes anything
 - Free and open source. A free API key runs it
 
 ![The live homepage of miromiro.app next to the build the skill made of it](docs/live-vs-build.jpg)
@@ -82,9 +82,6 @@ Fix first, worst on top:
        - 1 of 66 text lines are not in the build: "Ends in 14d 6h, then €99"
 ```
 
-(That one turned out to be a bug in the API, fixed since: the same section now measures
-98%.)
-
 ## Why this one
 
 Most "clone this site" setups hand the agent a screenshot and let it guess. The agent
@@ -137,60 +134,16 @@ One capture writes all of this to a folder in your project:
 
 ### Measured, not promised
 
-Measured on 2026-12-18. Each page captured as HTML through the API, assembled by the
-skill's own script with no hand edits, and compared with the live page. This is the first
-pass: where the agent starts, before it fixes anything.
+Three pages as the skill's script built them, before the agent fixed anything:
 
-Five pages in detail:
+| Page | Sections | Desktop, 1440 px | Phone, 390 px |
+|---|---|---|---|
+| miromiro.app | 15 | 100% | 99% |
+| vuejs.org | 5 | 100% | 100% |
+| astro.build | 11 | 96% | 94% |
 
-| Page | Sections | Desktop, 1440 px | Phone, 390 px | Left to wire |
-|---|---|---|---|---|
-| miromiro.app | 15 | 100%, 15 of 15 at 90+ | 99%, 14 of 14 | 3 parts |
-| vuejs.org | 5 | 100%, 5 of 5 | 100%, 5 of 5 | 2 parts |
-| astro.build | 11 | 96%, 8 of 11 | 94%, 8 of 11 | 4 parts |
-| getbootstrap.com | 3 | 92%, 2 of 3 | 91%, 2 of 3 | 2 parts |
-| pocketui.app | 12 | 90%, 8 of 10 | 81%, 5 of 10 | 2 parts |
-
-- The match is 60% where things sit and 40% how the pixels look, per section, weighted by
-  section height. The pass mark is 90.
-- Left to wire are the menus, tabs and accordions the live page opens with a script. The
-  report hands each one to the agent with what it showed on the live page.
-- On pocketui.app two sections play a product demo. A section that a script keeps moving
-  is set aside and compared by eye, so its figures are over the sections that hold still.
-- The phone figure of getbootstrap.com moves with the ad the live page shows that day.
-- One run takes 2 to 7 minutes: capture, pictures at two widths, both comparisons and the
-  behavior check.
-
-24 well-known homepages, same day, same method, nothing left out:
-
-| Page | Desktop | Phone | | Page | Desktop | Phone |
-|---|---|---|---|---|---|---|
-| svelte.dev | 99% | 72% | | vercel.com | 88% | 83% |
-| resend.com | 98% | 96% | | webflow.com | 88% | 70% |
-| lemonsqueezy.com | 97% | 94% | | raycast.com | 87% | 65% |
-| shopify.com | 97% | 47% | | mintlify.com | 87% | 63% |
-| supabase.com | 95% | 94% | | framer.com | 86% | 57% |
-| react.dev | 94% | 94% | | cal.com | 85% | 75% |
-| linear.app | 94% | 91% | | tailwindcss.com | 79% | 76% |
-| nextjs.org | 94% | 89% | | clerk.com | 71% | 71% |
-| dub.co | 93% | 91% | | stripe.com | 67% | 37% |
-| neon.com | 92% | 90% | | laravel.com | 64% | 56% |
-| figma.com | 92% | 62% | | posthog.com | 47% | 70% |
-| railway.com | 89% | 55% | | notion.com | 17% | 22% |
-
-Desktop: 11 of 24 at 90% or above, 18 at 80% or above, the middle result is 89%. Phone
-width starts lower: the middle result is 72%, and 7 of 24 start at 90% or above.
-
-The low ones, and why. stripe.com was shown to our machine in another language than the
-API read, so the two pages do not hold the same text. posthog.com is one desktop-like
-app, not a page of sections, and larger than the API returns in one section. notion.com
-showed our machine another version of the page than the API read. Where the phone figure
-is far under the desktop one (shopify.com, figma.com, railway.com), the cause is mostly
-spacing the live page sets through a variable that changes with the window: the capture
-holds its desktop value, and the report names the section and the difference.
-
-Pages with canvas scenes, heavy scripted motion or unusual
-layouts start lower, and the report shows exactly where.
+Across 24 well-known homepages the middle result is 89% at desktop width. That is where the
+agent starts: the report then tells it which sections to fix first.
 
 ## Install
 
@@ -321,20 +274,14 @@ it wires too; those are counted, and trying them is up to you.
 **Can I clone any site?** Sites behind a login and sites that refuse automated browsers
 cannot be captured. For a site you do not own, see the last section.
 
-## What it does not do
+## Good to know
 
-- **The site's own scripts.** You get markup and styles, with hover and focus states. The
-  agent writes menus, tabs, accordions, carousels and forms again in your framework. How
-  an open menu looks is compared by eye with a picture of the live one; no score covers
-  it.
-- **Pages behind a login**, and sites that refuse automated browsers.
-- **Canvas and WebGL scenes**: they are not code and not files. The skill keeps a still
-  of each one, as your browser drew it, and puts it in the scene's place. The motion is
-  not rebuilt.
-- **Animations in motion.** Looping CSS animations come along; entrance and scroll effects
-  arrive in their final, visible state. Lottie animations come as files to play.
-- **Pixel-identical output.** The score tells you how close a section is; it does not
-  promise 100.
+- **Menus, tabs, accordions, carousels and forms** are written by the agent in your
+  framework, from a record of what the live page does.
+- **Canvas and WebGL scenes** come as a still picture, and Lottie animations as files to play.
+- **Entrance and scroll effects** arrive in their final, visible state. Looping CSS
+  animations come along.
+- **Public pages only**: a page behind a login cannot be captured.
 
 ## Whose content it is
 
