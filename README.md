@@ -192,8 +192,8 @@ Rebuild the homepage as plain HTML and CSS."
 
 ### The Claude app (claude.ai and desktop)
 
-1. Add the [MiroMiro plugin](https://claude.ai/plugins/id/32ade7f0-310f-4a81-8423-3f831ffba859%40anthropic-plugin-directory).
-   It reads the page, so there is no API key to set up.
+1. Add the [MiroMiro plugin](https://claude.ai/plugins/id/32ade7f0-310f-4a81-8423-3f831ffba859%40anthropic-plugin-directory)
+   and sign in to MiroMiro when Claude asks. It reads the page, so there is no API key to set up.
 2. Turn on code execution, with network access to miromiro.app and the page you clone.
 3. Paste this repository's link in a chat and ask Claude to install the skill. It gives you
    a file to save as a skill.
@@ -203,8 +203,9 @@ Ask: "Clone https://example.com with the clone-website skill."
 ### ChatGPT
 
 The skill runs scripts in a terminal, which ChatGPT does not have: use it from Codex. In
-ChatGPT, the MiroMiro plugin returns one section at a time as code. Add it from the plugin
-directory, then name it in your message:
+ChatGPT, the MiroMiro plugin returns one section at a time as code. Add the
+[MiroMiro plugin](https://chatgpt.com/plugins/plugin_asdk_app_6a60e68db3908191b0af3727742ab020)
+and click Connect, then name it in your message:
 
 ```
 @MiroMiro Get the hero of https://example.com as React.
