@@ -10,7 +10,8 @@ the menus, accordions and tabs until they work like the original.
 npx skills add SoraiaBarroso/clone-website
 ```
 
-- Works with Claude Code, Cursor, Codex and other agents that read `SKILL.md` skills
+- Works with Claude Code, Cursor, Codex, the Claude app and other agents that read `SKILL.md`
+  skills: [setup for each](#set-up)
 - Paste a URL: "Clone https://example.com in this Next.js project"
 - The page is captured with the [MiroMiro API](https://miromiro.app/api) in a real browser:
   every section as React, Vue, Tailwind or HTML, with its breakpoints and hover states
@@ -146,38 +147,80 @@ Three pages as the skill's script built them, before the agent fixed anything:
 Across 24 well-known homepages the middle result is 89% at desktop width. That is where the
 agent starts: the report then tells it which sections to fix first.
 
-## Install
+## Set up
 
-Any agent that reads `SKILL.md` skills (Claude Code, Cursor, Codex and others):
+Install the skill, then give it a way to read pages: the MiroMiro tools connected with a
+sign-in (no key), or a free API key. A key is free, 300 credits a month, no card:
+https://miromiro.app/api/onboarding. The scripts read it from `MIROMIRO_API_KEY` in the
+environment, or from the project's `.env` or `.env.local` file.
+
+### Claude Code
+
+```
+npx skills add SoraiaBarroso/clone-website
+claude mcp add --transport http miromiro https://miromiro.app/mcp
+```
+
+Then run `/mcp` and sign in to MiroMiro: no key needed. Or skip the second command and
+put a key in the project's `.env` file. The skill also comes as a Claude Code plugin:
+`/plugin install clone-website --marketplace SoraiaBarroso/clone-website`.
+
+Ask: "Clone https://example.com in this Next.js project."
+
+### Cursor
 
 ```
 npx skills add SoraiaBarroso/clone-website
 ```
 
-Claude Code, as a plugin:
+Add a key to the project's `.env` file:
 
 ```
-/plugin install clone-website --marketplace SoraiaBarroso/clone-website
+MIROMIRO_API_KEY=mm_live_...
 ```
 
-The Claude app (claude.ai and desktop):
+Ask the agent: "Recreate our pricing page here as Vue components."
+
+### Codex
+
+```
+npx skills add SoraiaBarroso/clone-website
+```
+
+Add a key to the project's `.env` file, as for Cursor. Ask: "We are moving off WordPress.
+Rebuild the homepage as plain HTML and CSS."
+
+### The Claude app (claude.ai and desktop)
 
 1. Add the [MiroMiro plugin](https://claude.ai/plugins/id/32ade7f0-310f-4a81-8423-3f831ffba859%40anthropic-plugin-directory).
    It reads the page, so there is no API key to set up.
-2. Paste this repository's link in a chat and ask Claude to install the skill. It gives you
+2. Turn on code execution, with network access to miromiro.app and the page you clone.
+3. Paste this repository's link in a chat and ask Claude to install the skill. It gives you
    a file to save as a skill.
-3. Ask: "Clone https://example.com with the clone-website skill." Code execution has to be
-   on, and its network access has to allow miromiro.app and the page you clone.
 
-Or copy the `skills/clone-website` folder into your agent's skills folder
-(`.claude/skills/` for Claude Code).
+Ask: "Clone https://example.com with the clone-website skill."
 
-You need:
+### ChatGPT
+
+The skill runs scripts in a terminal, which ChatGPT does not have: use it from Codex. In
+ChatGPT, the MiroMiro plugin returns one section at a time as code. Add it from the plugin
+directory, then name it in your message:
+
+```
+@MiroMiro Get the hero of https://example.com as React.
+```
+
+### Any other agent
+
+Agents that read `SKILL.md` skills and can run shell commands work the same way: run the
+`npx skills add` command, or copy the `skills/clone-website` folder into the agent's skills
+folder, and add a key.
+
+### What it needs
 
 - **Node 18 or newer** and **Google Chrome** or Edge (the scripts drive the browser already on
   your machine through `playwright-core`; no browser is fetched).
-- **The MiroMiro plugin or connector**, or **an API key** in `MIROMIRO_API_KEY`. A key is
-  free, 300 credits a month, no card: https://miromiro.app/api/onboarding
+- **The MiroMiro tools connected**, or **an API key**, as above.
 
 ## Use
 
@@ -270,7 +313,7 @@ plugin reads the page, and the skill takes the code from the preview link it ret
 
 **Which agents does it work with?** Any agent that reads `SKILL.md` skills and can run
 shell commands. The scripts are plain Node with one dependency, so they run the same in
-all of them.
+all of them. ChatGPT cannot run them; see [Set up](#set-up) for what works there.
 
 **Which stacks can it build in?** Plain HTML and CSS, React and Vue have their own script.
 Astro, Svelte and server templates take the same section files by hand; the skill tells
