@@ -192,20 +192,32 @@ Rebuild the homepage as plain HTML and CSS."
 
 ### The Claude app (claude.ai and desktop)
 
-1. Add the [MiroMiro plugin](https://claude.ai/plugins/id/32ade7f0-310f-4a81-8423-3f831ffba859%40anthropic-plugin-directory)
-   and sign in to MiroMiro when Claude asks. It reads the page, so there is no API key to set up.
-2. Turn on code execution, with network access to miromiro.app and the page you clone.
-3. Paste this repository's link in a chat and ask Claude to install the skill. It gives you
-   a file to save as a skill.
+1. **Add the MiroMiro plugin.** Open **Customize**, then **Plugins** (or **Plugins** in the
+   sidebar), search for MiroMiro and click **Add**, or go straight to the
+   [plugin's page](https://claude.ai/plugins/id/32ade7f0-310f-4a81-8423-3f831ffba859%40anthropic-plugin-directory).
+   Sign in to MiroMiro when Claude asks. The plugin reads the page, so there is no API key
+   to set up.
+2. **Turn on code execution.** In **Settings**, then **Capabilities**, turn on code
+   execution, with network access to miromiro.app and the page you clone.
+3. **Add the skill.** Download
+   [clone-website.zip](https://github.com/SoraiaBarroso/clone-website/releases/latest/download/clone-website.zip),
+   then open **Customize**, then **Skills**, click **+**, **Create skill** and
+   **Upload a skill**, and choose the zip.
+
+On a Team or Enterprise plan, an Owner can switch off the plugin directory or skills you
+upload yourself. If MiroMiro is not in Plugins, add `https://miromiro.app/mcp` as a custom
+connector in **Customize**, then **Connectors**.
 
 Ask: "Clone https://example.com with the clone-website skill."
 
 ### ChatGPT
 
 The skill runs scripts in a terminal, which ChatGPT does not have: use it from Codex. In
-ChatGPT, the MiroMiro plugin returns one section at a time as code. Add the
-[MiroMiro plugin](https://chatgpt.com/plugins/plugin_asdk_app_6a60e68db3908191b0af3727742ab020)
-and click Connect, then name it in your message:
+ChatGPT, the MiroMiro plugin returns one section at a time as code. To add it, open
+**Plugins** in the sidebar (or chatgpt.com/plugins), search for MiroMiro and click
+**Connect**, or go straight to the
+[plugin's page](https://chatgpt.com/plugins/plugin_asdk_app_6a60e68db3908191b0af3727742ab020).
+Then name it in your message:
 
 ```
 @MiroMiro Get the hero of https://example.com as React.
