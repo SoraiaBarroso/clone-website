@@ -443,6 +443,8 @@ try {
   const moved = Math.abs(after - measured.height) > 8 ? after - measured.height : 0
 
   const found = measured.sections.filter(s => s.found).length
+  // In a build: which of the live page's recorded controls its behavior script found (js/behavior.js).
+  const behavior = await page.evaluate(() => { const s = window.__mmBehaviorState; return s ? { wired: s.wired.length, own: (s.own || []).length, missing: s.missing.map(m => ({ section: m.section, kind: m.kind, text: m.text })) } : undefined }).catch(() => undefined)
   const record = {
     target: served.shown,
     shotAt: new Date().toISOString(),
@@ -461,6 +463,7 @@ try {
     loadedFonts: measured.loadedFonts,
     failedRequests,
     consoleErrors,
+    behavior,
     sections: measured.sections
   }
   await writeFile(`${outBase}.json`, JSON.stringify(record, null, 2))

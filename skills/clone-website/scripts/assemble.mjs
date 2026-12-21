@@ -22,7 +22,7 @@
 // name for different things), a wrapper stands in for the container its
 // @container rules were measured against, and what the live page cut off at
 // the window's edge is cut off again.
-import { readFile, writeFile, mkdir, cp, copyFile } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, cp, copyFile, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -214,8 +214,28 @@ links.push('  <link rel="stylesheet" href="css/page.css">')
 // Your own changes go in these two files. They load last, and running this
 // script again rewrites index.html and the section stylesheets but not them.
 await mkdir(join(out, 'js'), { recursive: true })
-if (!existsSync(join(out, 'css', 'fixes.css'))) await writeFile(join(out, 'css', 'fixes.css'), '/* Fixes to the captured styles, and the open states of what you wire. Kept when assemble.mjs runs again. */\n')
-if (!existsSync(join(out, 'js', 'site.js'))) await writeFile(join(out, 'js', 'site.js'), '// Behavior you wire: menus, accordions, tabs, forms. Kept when assemble.mjs runs again.\n')
+if (!existsSync(join(out, 'css', 'fixes.css'))) await writeFile(join(out, 'css', 'fixes.css'), '/* Fixes to the captured styles, and the styles of what you add. Kept when assemble.mjs runs again. */\n')
+if (!existsSync(join(out, 'js', 'site.js'))) await writeFile(join(out, 'js', 'site.js'), '// Behavior you add: forms, carousels, whatever js/behavior.js does not cover. Kept when assemble.mjs runs again.\n')
+// What each menu, tab, accordion item and view switch shows once it is used:
+// copied on the live page (behavior.mjs --states) and shown in the build by
+// js/behavior.js on the same click or hover. Both files are written again on
+// every run, from the record.
+const behaviorData = {}
+let recorded = 0
+for (const [key, name] of [['wide', 'live-behavior-states'], ['phone', 'live-behavior-390-states']]) {
+  const file = join(capture, 'shots', `${name}.json`)
+  if (!existsSync(file)) continue
+  try {
+    behaviorData[key] = JSON.parse((await readFile(file, 'utf8')).split('mm-asset:').join('assets/behavior/').split('mm-local:').join('assets/'))
+    if (existsSync(join(capture, 'shots', name))) await cp(join(capture, 'shots', name), join(out, 'assets', 'behavior'), { recursive: true })
+    recorded = Math.max(recorded, behaviorData[key].controls.filter(c => c.regions || c.floats).length)
+  } catch { delete behaviorData[key] }
+}
+const wired = Object.keys(behaviorData).length > 0
+if (wired) {
+  await writeFile(join(out, 'js', 'behavior-data.js'), `// Written by assemble.mjs from the record of the live page, and written again on every run.\nwindow.__mmBehavior = ${JSON.stringify(behaviorData)};\n`)
+  await copyFile(fileURLToPath(new URL('./runtime/behavior.js', import.meta.url)), join(out, 'js', 'behavior.js'))
+} else for (const name of ['behavior-data.js', 'behavior.js']) await rm(join(out, 'js', name), { force: true })
 links.push('  <link rel="stylesheet" href="css/fixes.css">')
 const host = new URL(page.url).hostname.replace(/^www\./, '')
 // The page head, from the live page: title, description, language, icon, social image.
@@ -271,7 +291,7 @@ ${[...headTags, ...links].join('\n')}
 </head>
 <body style="${esc(bodyStyle)}">
 ${blocks.join('\n\n')}
-<script src="js/site.js" defer></script>
+${wired ? '<script src="js/behavior-data.js" defer></script>\n<script src="js/behavior.js" defer></script>\n' : ''}<script src="js/site.js" defer></script>
 </body>
 </html>
 `
@@ -285,7 +305,7 @@ let tuned = ''
 if (wide && !flags['no-tune']) {
   const measure = (w) => {
     const base = join(capture, 'shots', `build-${w}`)
-    execFileSync(process.execPath, [fileURLToPath(new URL('./shoot.mjs', import.meta.url)), join(out, 'index.html'), '--width', String(w), '--out', base], { stdio: 'pipe' })
+    execFileSync(process.execPath, [fileURLToPath(new URL('./shoot.mjs', import.meta.url)), join(out, 'index.html'), '--width', String(w), '--out', base, ...(page.theme === 'dark' ? ['--theme', 'dark'] : [])], { stdio: 'pipe' })
     return shot(`build-${w}`)
   }
   try {
@@ -375,4 +395,22 @@ if (wide && !flags['no-tune']) {
     tuned = `space between sections not checked (${String(e?.stderr || e?.message || e).split('\n').find(Boolean)?.slice(0, 120)})`
   }
 }
-console.log(`Assembled ${page.sections.length} sections  ->  ${short(join(out, 'index.html'))}\n  ${links.length} stylesheets in css/, ${Object.keys(map).length} asset files in assets/\n  your changes go in css/fixes.css and js/site.js (kept when this runs again)${inherited ? `\n  text settings the live page sets on its root, given to every section: ${inherited}` : ''}\n  ${wide ? `each section's styles limited to its own wrapper (.mm-wrap-N)${pageColor && pageColor !== liveBody ? `; page background ${pageColor}, painted by a wrapper on the live page` : ''}${backed ? `; ${backed} wrappers given the color behind them` : ''}${queried ? `; ${queried} wrappers stand in for the container their @container rules answer to` : ''}${stood || loose.length ? `\n  ${stood ? `${stood} canvas ${stood === 1 ? 'scene shows' : 'scenes show'} a still of the live one (the drawing is a script and is not rebuilt)` : ''}${loose.length ? `${stood ? '; ' : ''}no place in the code for ${loose.join(', ')}: put the picture where the scene was` : ''}` : ''}\n  ${contained} sections placed in the container measured on the live page (the others bring their own)${tuned ? `; ${tuned}` : ''}${anchored ? `; ${anchored} wrapper${anchored > 1 ? 's' : ''} made the anchor of an absolutely placed part` : ''}${pinned ? `; ${pinned} wrapper${pinned > 1 ? 's' : ''} pinned like the sticky section inside (it follows the page down)` : ''}${regut ? `; ${regut} section${regut > 1 ? 's' : ''} given the live page's side margins at 390 px (the captured ones were the desktop's)` : ''}${unpadded ? `; ${unpadded} phone padding${unpadded > 1 ? 's' : ''} taken back after a second look` : ''} (css/page.css)${phone ? '' : '; no live-390 shot, so nothing set for small screens'}` : 'no live-1440 shot yet: sections span the whole window (shoot the live page first, then run this again)'}\nMeasure it:  node measure.mjs build "${short(capture)}" "${short(join(out, 'index.html'))}"`)
+// What the build's own script found, read from the shots just taken of it: a recorded control whose button is
+// not in the build (the live page showed other words than the capture: another language, another version) is said here.
+let behaviorLine = `${recorded} menus, tabs, accordion items and view switches answer as on the live page: js/behavior.js shows the copy of each one taken there`
+if (wired) {
+  const seen = []
+  for (const [w, label] of [[1440, '1440 px'], [390, '390 px']]) {
+    try {
+      const b = JSON.parse(await readFile(join(capture, 'shots', `build-${w}.json`), 'utf8')).behavior
+      if (b) seen.push({ label, ...b })
+    } catch {}
+  }
+  const lost = seen.flatMap(s => s.missing.map(m => ({ ...m, at: s.label })))
+  if (seen.length && !lost.length) behaviorLine = `menus, tabs, accordion items and view switches answer as on the live page (${seen.map(s => `${s.wired} at ${s.label}`).join(', ')}): js/behavior.js shows the copy of each one taken there`
+  else if (lost.length) {
+    const names = [...new Set(lost.map(m => `"${String(m.text || '(icon)').slice(0, 30)}"`))]
+    behaviorLine = `menus, tabs, accordion items and view switches: ${seen.map(s => `${s.wired} of ${s.wired + s.missing.length} found in the build at ${s.label}`).join(', ')} (js/behavior.js).\n  Not found: ${names.slice(0, 5).join(', ')}${names.length > 5 ? `, and ${names.length - 5} more` : ''}. The record names a button that is not in the captured markup with those words. That happens when the live page showed this machine another language or version than the one captured (a site that picks it from the visitor's country; --locale on measure.mjs live changes the language the browser asks for). Wire those by hand (step 5).`
+  }
+}
+console.log(`Assembled ${page.sections.length} sections  ->  ${short(join(out, 'index.html'))}\n  ${links.length} stylesheets in css/, ${Object.keys(map).length} asset files in assets/\n  your changes go in css/fixes.css and js/site.js (kept when this runs again)${wired ? `\n  ${behaviorLine}` : ''}${inherited ? `\n  text settings the live page sets on its root, given to every section: ${inherited}` : ''}\n  ${wide ? `each section's styles limited to its own wrapper (.mm-wrap-N)${pageColor && pageColor !== liveBody ? `; page background ${pageColor}, painted by a wrapper on the live page` : ''}${backed ? `; ${backed} wrappers given the color behind them` : ''}${queried ? `; ${queried} wrappers stand in for the container their @container rules answer to` : ''}${stood || loose.length ? `\n  ${stood ? `${stood} canvas ${stood === 1 ? 'scene shows' : 'scenes show'} a still of the live one (the drawing is a script and is not rebuilt)` : ''}${loose.length ? `${stood ? '; ' : ''}no place in the code for ${loose.join(', ')}: put the picture where the scene was` : ''}` : ''}\n  ${contained} sections placed in the container measured on the live page (the others bring their own)${tuned ? `; ${tuned}` : ''}${anchored ? `; ${anchored} wrapper${anchored > 1 ? 's' : ''} made the anchor of an absolutely placed part` : ''}${pinned ? `; ${pinned} wrapper${pinned > 1 ? 's' : ''} pinned like the sticky section inside (it follows the page down)` : ''}${regut ? `; ${regut} section${regut > 1 ? 's' : ''} given the live page's side margins at 390 px (the captured ones were the desktop's)` : ''}${unpadded ? `; ${unpadded} phone padding${unpadded > 1 ? 's' : ''} taken back after a second look` : ''} (css/page.css)${phone ? '' : '; no live-390 shot, so nothing set for small screens'}` : 'no live-1440 shot yet: sections span the whole window (shoot the live page first, then run this again)'}\nMeasure it:  node measure.mjs build "${short(capture)}" "${short(join(out, 'index.html'))}"`)

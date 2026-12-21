@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // measure.mjs - the measuring steps in one command each.
 //
-//   node measure.mjs live <capture folder> [--wait <ms>] [--no-watch] [--no-behavior] [--reference] [--locale en-US]
+//   node measure.mjs live <capture folder> [--wait <ms>] [--no-watch] [--no-behavior] [--reference] [--locale en-US] [--theme dark]
 //       The live page, as the reference: a picture and the section positions at
 //       1440 and 390 px, and what the page does (scroll, hover, loops, what
 //       accordions, tabs and menus show when opened, the phone menu included).
@@ -20,9 +20,9 @@ import { execFile } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, unlinkSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { fail, parseArgs, short } from './lib.mjs'
+import { fail, loadChromium, parseArgs, short } from './lib.mjs'
 
-const USAGE = 'Usage: node measure.mjs live <capture folder> [--wait <ms>] [--no-watch] [--no-behavior] [--reference] [--locale en-US]\n       node measure.mjs build <capture folder> <build url | index.html> [--only 1440|390|behavior] [--zoom <order>] [--pass 90] [--all] [--no-behavior]'
+const USAGE = 'Usage: node measure.mjs live <capture folder> [--wait <ms>] [--no-watch] [--no-behavior] [--reference] [--locale en-US] [--theme dark]\n       node measure.mjs build <capture folder> <build url | index.html> [--only 1440|390|behavior] [--zoom <order>] [--pass 90] [--all] [--no-behavior]'
 const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'no-watch', 'no-behavior', 'reference', 'all'])
 const [mode, capArg, buildTarget] = rest
 if (flags.help || !['live', 'build'].includes(mode) || !capArg) fail(USAGE, flags.help ? 0 : 1)
@@ -33,6 +33,10 @@ const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
 const shots = name => join(cap, 'shots', name)
 // The language asked of the live page; the build is shot the same way.
 const lang = typeof flags.locale === 'string' ? ['--locale', flags.locale] : []
+// The color scheme the capture was read in: the live page and the build are both measured in it.
+const dark = (typeof flags.theme === 'string' ? flags.theme : manifest.theme) === 'dark'
+if (dark) lang.push('--theme', 'dark')
+const scheme = dark ? ['--theme', 'dark'] : []
 const WIDTHS = [1440, 390]
 
 const run = (script, args) => new Promise(done => {
@@ -48,6 +52,9 @@ const show = (r) => {
 }
 const readJson = file => { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return null } }
 const pass = (name, value) => (value !== undefined && value !== true ? [`--${name}`, value] : [])
+
+// Once, here: each width runs its own script, and every one of them would say it again.
+await loadChromium()
 
 if (mode === 'live') {
   const useReference = !!flags.reference
@@ -69,7 +76,8 @@ if (mode === 'live') {
   const shotOk = results.map(show)
   if (!shotOk[0]) fail(`The live page could not be shot at 1440 px, so there is no reference yet.${useReference ? '' : `\nIf this machine cannot open the page, measure MiroMiro's copy instead: node measure.mjs live "${capArg}" --reference`}`, failed || 1)
   if (!flags['no-behavior']) {
-    const from = useReference ? [] : ['--sections', manifestPath]
+    // The live page's controls are also copied in their open state, for the build to show (states.mjs).
+    const from = useReference ? [] : ['--sections', manifestPath, '--states']
     const both = await Promise.all([
       run('behavior.mjs', [target, '--out', shots('live-behavior'), ...from, ...lang]),
       run('behavior.mjs', [target, '--width', 390, '--only', 'menu', '--out', shots('live-behavior-390'), ...from, ...lang])
@@ -102,7 +110,7 @@ for (const w of widths) {
   try { unlinkSync(join(compareDir(w), 'report.json')) } catch {}
 }
 const currentScores = new Map()
-const built = await Promise.all(widths.map(w => run('shoot.mjs', [buildTarget, '--width', w, '--out', shots(`build-${w}`)])))
+const built = await Promise.all(widths.map(w => run('shoot.mjs', [buildTarget, '--width', w, '--out', shots(`build-${w}`), ...scheme])))
 for (const [i, w] of widths.entries()) {
   if (!built[i].ok) { show(built[i]); continue }
   // The shot's own warnings (sideways scroll, failed requests) are repeated by the score report.
@@ -120,8 +128,8 @@ if (withBehavior) {
   }
   console.log('──────── behavior ────────')
   const both = await Promise.all([
-    run('behavior.mjs', [buildTarget, '--out', shots('build-behavior'), '--against', liveBehavior]),
-    existsSync(livePhoneMenus) ? run('behavior.mjs', [buildTarget, '--width', 390, '--only', 'menu', '--out', shots('build-behavior-390'), '--against', livePhoneMenus]) : null
+    run('behavior.mjs', [buildTarget, '--out', shots('build-behavior'), '--against', liveBehavior, ...scheme]),
+    existsSync(livePhoneMenus) ? run('behavior.mjs', [buildTarget, '--width', 390, '--only', 'menu', '--out', shots('build-behavior-390'), '--against', livePhoneMenus, ...scheme]) : null
   ])
   both.filter(Boolean).forEach(show)
 }
@@ -137,7 +145,7 @@ if (withBehavior) {
   const total = key => parts.reduce((n, g) => n + (g[key]?.checks || 0), 0)
   const left = key => parts.reduce((n, g) => n + (g[key]?.gaps.length || 0), 0)
   if (parts.length) {
-    summary.push(`interactive controls (accordions, tabs, menus): ${total('works') - left('works')} of ${total('works')} passed the interaction check${left('works') ? '  <- wire the rest' : ''}`)
+    summary.push(`interactive controls (accordions, tabs, view switches, menus): ${total('works') - left('works')} of ${total('works')} passed the interaction check${left('works') ? '  <- wire the rest' : ''}`)
     if (total('presence')) summary.push(`feature presence only (carousels, forms, videos, embeds): ${total('presence') - left('presence')} of ${total('presence')} present; behavior not tested`)
     summary.push(`effects (scroll-in, loops, hover): ${total('effects') - left('effects')} of ${total('effects')} match${left('effects') ? ' (optional)' : ''}`)
   }

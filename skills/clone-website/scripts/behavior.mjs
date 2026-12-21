@@ -3,33 +3,42 @@
 //
 //   node behavior.mjs <url | file.html> --out <path without extension>
 //                     [--sections <page.json>] [--width 1440] [--only menu]
-//                     [--against <live result>.json]
+//                     [--states] [--against <live result>.json]
 //
 // Per section it records: what fades or slides in on scroll, which CSS
 // animations loop, what stays pinned while scrolling, what buttons and links do
-// on hover, and whether accordions, tabs and menus open. For each one that
-// opens it keeps what appeared (the text, and for a menu its links), because a
-// closed panel is often not in the page at all until it is opened. It also
-// counts the parts that are not code (video, canvas, embeds).
+// on hover, and whether accordions, tabs, view switches and menus open. For each
+// one that opens it keeps what appeared (the text, and for a menu its links),
+// because a closed panel is often not in the page at all until it is opened. It
+// also counts the parts that are not code (video, canvas, embeds).
+// --states (the live page only) also keeps a copy of what each one shows once
+// it is used, styles included (states.mjs): assemble.mjs gives those copies to
+// the build, where the same click or hover shows them.
 // --only menu tests the menus and nothing else: the pass for phone width,
 // where the header's links sit behind a menu button.
 //
 // Run it on the live page first, then on the build with --against the live
 // result: it prints what the live page does that the build does not.
 // It only hovers, and clicks buttons that open something (accordion items,
-// tabs, menu buttons). It never clicks a link and never submits a form.
+// tabs, menu buttons, a row of buttons that switches a view). It never clicks a
+// link and never submits a form.
 import { readFile, writeFile, mkdir, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fail, launchBrowser, parseArgs, short, slugify, pageLocale, noScrollbarRoom, openTarget } from './lib.mjs'
+import { installStates, saveStates, shootCanvases } from './states.mjs'
 
-const { flags, rest } = parseArgs(process.argv.slice(2), ['help'])
-if (flags.help || !rest[0] || !flags.out) fail('Usage: node behavior.mjs <url | file.html> --out <path without extension> [--sections <page.json>] [--width 1440] [--only menu] [--against <live result>.json]', flags.help ? 0 : 1)
+const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'states'])
+if (flags.help || !rest[0] || !flags.out) fail('Usage: node behavior.mjs <url | file.html> --out <path without extension> [--sections <page.json>] [--width 1440] [--only menu] [--states] [--against <live result>.json]', flags.help ? 0 : 1)
 const served = await openTarget(rest[0])
 const target = served.url
 const width = Math.max(320, Math.min(2560, Number(flags.width || 1440)))
 const outBase = resolve(String(flags.out).replace(/\.json$/i, ''))
 const menusOnly = flags.only === 'menu'
+// The copies of the open states: taken on the live page, at this width.
+const recording = !!flags.states && typeof flags.against !== 'string'
+const prefix = width <= 700 ? 'p' : 'w'
+let saved = null
 
 let wanted = null
 if (typeof flags.sections === 'string') {
@@ -121,16 +130,26 @@ try {
   }, wanted)
 
   // 2. Scroll through slowly, the way a visitor would.
-  if (menusOnly) await page.waitForTimeout(1200)
-  if (!menusOnly) await page.evaluate(async () => {
+  if (menusOnly && !recording) await page.waitForTimeout(1200)
+  if (!menusOnly || recording) await page.evaluate(async () => {
     const pause = ms => new Promise(r => setTimeout(r, ms))
     const step = Math.max(300, innerHeight * 0.6)
     for (let y = 0, i = 0; y < document.documentElement.scrollHeight && i < 70; y += step, i++) { scrollTo(0, y); await pause(350) }
     await pause(400)
   })
 
+  if (recording) await page.evaluate(installStates, prefix).catch(() => {})
+  // Which tab or view the capture holds as the current one: the copies are taken as the difference from that one.
+  const captured = []
+  if (recording && typeof flags.sections === 'string') {
+    const dir = dirname(resolve(flags.sections))
+    for (const s of JSON.parse(await readFile(flags.sections, 'utf8')).sections || []) {
+      if (!/\.html?$/i.test(s.files?.code || '')) continue
+      try { const html = await readFile(join(dir, s.files.code), 'utf8'); if (html.length < 6_000_000) captured.push({ order: s.order, html }) } catch {}
+    }
+  }
   // 3. Read what the page shows about itself, and pick what to hover and click.
-  const found = await page.evaluate((menusOnly) => {
+  const found = await page.evaluate(({ menusOnly, recording, prefix, captured }) => {
     const { groups, sectionOf, hidden } = window.__mmProbe
     const clean = t => String(t || '').replace(/\s+/g, ' ').trim()
     const visible = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 4 && r.height > 4 && cs.visibility !== 'hidden' && cs.display !== 'none' && Number(cs.opacity) > 0.05 }
@@ -186,42 +205,138 @@ try {
       el.setAttribute('data-mm-hover', String(hovers.length))
       hovers.push({ order, text: clean(el.innerText).slice(0, 50) })
     }
-    // What to open: accordion items, tabs, and whatever opens a menu. Several
-    // per section, so the record holds what each one shows.
+    // What to open: accordion items, tabs, whatever opens a menu, and a row of
+    // buttons that switches a view. Several per section, so the record holds
+    // what each one shows.
     const clicks = []
+    const initials = []
     const perGroup = new Map()
-    const LIMIT = { accordion: 8, tab: 6, menu: 8 }
-    const add = (el, kind) => {
+    const LIMIT = { accordion: 12, tab: 8, menu: 8, switch: 8 }
+    const label = el => clean(el.innerText || el.getAttribute('aria-label') || '').slice(0, 50)
+    const add = (el, kind, group) => {
       const order = sectionOf(el)
       const n = perGroup.get(kind + order) || 0
-      if (n >= LIMIT[kind] || clicks.length >= 48 || !visible(el) || el.hasAttribute('data-mm-click')) return
+      if (n >= LIMIT[kind] || clicks.length >= 72 || !visible(el) || el.hasAttribute('data-mm-click')) return
       perGroup.set(kind + order, n + 1)
       el.setAttribute('data-mm-click', String(clicks.length))
+      el.setAttribute('data-mm-ctlid', prefix + clicks.length)
       const href = el.tagName === 'A' ? (el.getAttribute('href') || '') : ''
-      clicks.push({ order, kind, text: clean(el.innerText || el.getAttribute('aria-label') || '').slice(0, 50), isLink: href !== '' && !href.startsWith('#') })
+      clicks.push({ order, kind, text: label(el), isLink: href !== '' && !href.startsWith('#'), id: prefix + clicks.length, group: group || undefined, tc: clean(el.textContent).slice(0, 50) })
+    }
+    // The one that is selected when the page loads: not clicked, but the way back to the first view.
+    const first = (el, kind, group) => {
+      if (el.hasAttribute('data-mm-ctlid')) return
+      const id = `${prefix}i${initials.length}`
+      el.setAttribute('data-mm-ctlid', id)
+      initials.push({ id, order: sectionOf(el), kind, text: label(el), tc: clean(el.textContent).slice(0, 50), group, initial: true })
+    }
+    const has = (el, name) => el.hasAttribute(name) && el.getAttribute(name) !== 'false'
+    const flagged = el => has(el, 'aria-current') || el.getAttribute('aria-pressed') === 'true' || el.getAttribute('aria-selected') === 'true' || el.getAttribute('aria-checked') === 'true' || /^(active|on|checked|selected|current)$/i.test(el.getAttribute('data-state') || '') || has(el, 'data-active') || has(el, 'data-selected') || has(el, 'data-current')
+    const words = el => clean(el.textContent).slice(0, 50)
+    // The buttons the capture's own markup marks as current, by their words, per section.
+    const homes = new Map()
+    for (const s of captured || []) {
+      try {
+        const doc = new DOMParser().parseFromString(s.html, 'text/html')
+        const set = new Set()
+        for (const el of doc.querySelectorAll('button, [role="button"], [role="radio"], [role="tab"]')) {
+          for (let p = el, hop = 0; p && p.nodeType === 1 && hop < 3; p = p.parentElement, hop++) if (flagged(p)) { set.add(words(el)); break }
+        }
+        homes.set(s.order, set)
+      } catch {}
+    }
+    const homeOf = (list, fallback) => {
+      const set = list.length ? homes.get(sectionOf(list[0])) : null
+      const hits = set ? list.filter(el => words(el) && set.has(words(el))) : []
+      return hits.length === 1 ? hits[0] : fallback
     }
     const inHeader = el => !!el.closest('header, nav, [role="banner"], [role="navigation"]')
-    if (!menusOnly) {
-      for (const el of document.querySelectorAll('details > summary')) if (!inHeader(el)) add(el, 'accordion')
-      for (const el of document.querySelectorAll('button[aria-expanded]:not([aria-haspopup]), [role="button"][aria-expanded]:not([aria-haspopup])')) if (!el.closest('form') && !inHeader(el)) add(el, 'accordion')
-      for (const list of document.querySelectorAll('[role="tablist"]')) {
-        for (const tab of list.querySelectorAll('[role="tab"]')) if (tab.getAttribute('aria-selected') !== 'true') add(tab, 'tab')
+    const isOpen = el => el.getAttribute('aria-expanded') === 'true' || (el.tagName === 'SUMMARY' && !!el.closest('details')?.open)
+    const pickOthers = () => {
+      const acc = [...document.querySelectorAll('details > summary, button[aria-expanded]:not([aria-haspopup]), [role="button"][aria-expanded]:not([aria-haspopup])')].filter(el => !inHeader(el) && (el.tagName === 'SUMMARY' || !el.closest('form')))
+      for (const el of acc) el.setAttribute('data-mm-acc', isOpen(el) ? '1' : '0')
+      // Items of one list: the nearest box that holds more than one of them.
+      const lists = new Map()
+      const listOf = (el) => {
+        let p = el.parentElement
+        while (p && p !== document.body && p.querySelectorAll('[data-mm-acc]').length < 2) p = p.parentElement
+        if (!p || p === document.body) return undefined
+        if (!lists.has(p)) lists.set(p, `a${lists.size}`)
+        return lists.get(p)
+      }
+      for (const el of acc) add(el, 'accordion', listOf(el))
+      ;[...document.querySelectorAll('[role="tablist"]')].forEach((list, n) => {
+        const tabs = [...list.querySelectorAll('[role="tab"]')]
+        const home = recording ? homeOf(tabs, tabs.find(t => t.getAttribute('aria-selected') === 'true')) : null
+        for (const tab of tabs) {
+          if (recording ? tab === home : tab.getAttribute('aria-selected') === 'true') first(tab, 'tab', `t${n}`)
+          else add(tab, 'tab', `t${n}`)
+        }
+      })
+    }
+    const pickMenus = () => {
+      // Menus: anything that says it opens a popup, and what expands inside the header.
+      for (const el of document.querySelectorAll('[aria-haspopup]')) if (!el.closest('form')) add(el, 'menu', 'menu')
+      for (const el of document.querySelectorAll('button[aria-expanded], [role="button"][aria-expanded], a[aria-expanded], details > summary')) if (inHeader(el)) add(el, 'menu', 'menu')
+      // A phone menu button often carries no ARIA at all: an icon-only button in the header.
+      for (const el of document.querySelectorAll('header button, nav button, [role="banner"] button, header [role="button"]')) {
+        if (clean(el.innerText).length > 1) continue
+        const named = `${el.getAttribute('aria-label') || ''} ${typeof el.className === 'string' ? el.className : ''} ${el.id || ''}`
+        if (/menu|nav|burger|toggle|drawer/i.test(named)) add(el, 'menu', 'menu')
       }
     }
-    // Menus: anything that says it opens a popup, and what expands inside the header.
-    for (const el of document.querySelectorAll('[aria-haspopup]')) if (!el.closest('form')) add(el, 'menu')
-    for (const el of document.querySelectorAll('button[aria-expanded], [role="button"][aria-expanded], a[aria-expanded], details > summary')) if (inHeader(el)) add(el, 'menu')
-    // A phone menu button often carries no ARIA at all: an icon-only button in the header.
-    for (const el of document.querySelectorAll('header button, nav button, [role="banner"] button, header [role="button"]')) {
-      if (clean(el.innerText).length > 1) continue
-      const named = `${el.getAttribute('aria-label') || ''} ${typeof el.className === 'string' ? el.className : ''} ${el.id || ''}`
-      if (/menu|nav|burger|toggle|drawer/i.test(named)) add(el, 'menu')
+    // A row of buttons of which one is marked as the current one (steps, a
+    // monthly / yearly choice, the dots under a slider): each shows another view.
+    const pickSwitches = () => {
+      const marked = el => flagged(el) || /(^|[\s_-])(is-)?(active|selected|current)([\s_-]|$)/i.test(typeof el.className === 'string' ? el.className : '')
+      const able = el => visible(el) && !inHeader(el) && !el.closest('form') && !el.hasAttribute('aria-haspopup') && !el.hasAttribute('aria-expanded') && el.getAttribute('role') !== 'tab' && !el.hasAttribute('data-mm-click') && !el.hasAttribute('data-mm-ctlid') && !el.disabled && !(el.tagName === 'A' && el.getAttribute('href') && !el.getAttribute('href').startsWith('#'))
+      const all = [...document.querySelectorAll('button, [role="button"], [role="radio"], [role="switch"]')].filter(able)
+      const pool = new Set(all)
+      const done = new Set()
+      let n = 0
+      for (const el of all) {
+        if (done.has(el)) continue
+        if (el.getAttribute('role') === 'switch') { done.add(el); add(el, 'switch', `s${n++}`); continue }
+        let box = el.parentElement
+        let found = null
+        for (let hop = 0; box && box !== document.body && hop < 4; hop++, box = box.parentElement) {
+          const inside = [...box.querySelectorAll('button, [role="button"], [role="radio"]')].filter(x => pool.has(x))
+          if (inside.length < 2) continue
+          found = { box, inside }
+          break
+        }
+        if (!found || found.inside.length > 12 || found.box.getElementsByTagName('*').length > 600) continue
+        const { box: row, inside } = found
+        // One button an item: the marker may sit on the button or on the item around it.
+        const item = (x) => { let p = x; while (p.parentElement && p.parentElement !== row) p = p.parentElement; return p }
+        const items = inside.map(item)
+        if (new Set(items).size !== inside.length) continue
+        const on = inside.filter((x) => { for (let p = x; p && p !== row; p = p.parentElement) if (marked(p)) return true; return false })
+        for (const x of inside) done.add(x)
+        if (on.length !== 1) continue
+        const group = `s${n++}`
+        row.setAttribute('data-mm-swg', group)
+        const home = recording ? homeOf(inside, on[0]) : on[0]
+        for (const x of inside) { if (x === home) first(x, 'switch', group); else add(x, 'switch', group) }
+      }
+      // In a build, what runtime/behavior.js wired from the live page's record, whatever the markup says.
+      for (const el of document.querySelectorAll('[data-mm-kind="switch"]')) if (able(el)) add(el, 'switch')
+    }
+    if (menusOnly) { pickMenus(); if (recording) { pickOthers(); pickSwitches() } } else { pickOthers(); pickMenus(); pickSwitches() }
+    // Where each one is, for the build to find the same element.
+    if (recording && window.__mmS) {
+      window.__mmS.stamp(false)
+      for (const c of [...clicks, ...initials]) {
+        const el = document.querySelector(`[data-mm-ctlid="${c.id}"]`)
+        c.trigger = el ? window.__mmS.locate(el) : null
+        if (c.kind === 'accordion' && el) c.open0 = el.getAttribute('data-mm-acc') === '1'
+      }
     }
     scrollTo(0, 0)
     // Every address the page links to, shown or not: a menu panel that is in the markup, hidden, is found by these.
     const hrefs = [...new Set([...document.querySelectorAll('a[href]')].map(a => a.getAttribute('href')))].slice(0, 1200)
-    return { sections: [...per.values()], hovers, clicks, hrefs, title: document.title }
-  }, menusOnly)
+    return { sections: [...per.values()], hovers, clicks, initials, hrefs, title: document.title }
+  }, { menusOnly, recording, prefix, captured })
 
   // 4. Hover each candidate and note what changes on it or inside it.
   const read = el => el.evaluate((node, props) => {
@@ -265,8 +380,11 @@ try {
       const r = a.getBoundingClientRect()
       return r.width > 2 && r.height > 2 && r.right > 0 && r.left < innerWidth
     }
+    // A button that switches a view says so on itself or on the item around it.
+    const marks = []
+    for (let p = node, hop = 0; p && hop < 3; p = p.parentElement, hop++) marks.push(p.getAttribute('aria-current') || '', p.getAttribute('aria-pressed') || '', p.getAttribute('aria-checked') || '', p.getAttribute('data-state') || '')
     return {
-      state: [d ? d.open : '', node.getAttribute('aria-expanded'), node.getAttribute('aria-selected'), controlled ? Math.round(controlled.getBoundingClientRect().height) : '', region ? Math.round(region.getBoundingClientRect().height) : '', region ? region.innerText.length : ''].join('|'),
+      state: [marks.join(','), d ? d.open : '', node.getAttribute('aria-expanded'), node.getAttribute('aria-selected'), controlled ? Math.round(controlled.getBoundingClientRect().height) : '', region ? Math.round(region.getBoundingClientRect().height) : '', region ? region.innerText.length : ''].join('|'),
       flags: [d ? d.open : '', node.getAttribute('aria-expanded'), controlled ? Math.round(controlled.getBoundingClientRect().height) : ''].join('|'),
       height: region ? Math.round(region.getBoundingClientRect().height) : 0,
       lines: ((wide ? document.body : region)?.innerText || '').split('\n').map(clean).filter(l => l.length > 1),
@@ -279,16 +397,41 @@ try {
   const openDir = `${outBase}-open`
   await rm(openDir, { recursive: true, force: true })
   const pictured = new Set()
+  // What moves with nothing done to the page is not what a click did.
+  if (recording) await page.evaluate(() => window.__mmS?.idle(1200)).catch(() => {})
+  const stuck = new Set() // a row of tabs that would not go back to its first view
+  const watched = new Set() // sections looked at for parts that move by themselves
+  const firstOf = group => found.initials.find(x => x.group === group)
   for (const [i, c] of found.clicks.entries()) {
+    const keeping = recording && c.trigger && !stuck.has(c.group)
     try {
       const el = page.locator(`[data-mm-click="${i}"]`).first()
       // A page that is still settling never counts as "stable": scroll to it anyway.
       await el.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => el.evaluate(node => node.scrollIntoView({ block: 'center' })))
       const menu = c.kind === 'menu'
       await page.mouse.move(2, 2)
+      // Once per section, with it in view: what changes with nothing done (a line that types itself) is not a control's doing.
+      if (recording && !watched.has(c.order)) { watched.add(c.order); await page.evaluate(() => window.__mmS?.idle(1500)).catch(() => {}) }
       const before = await look(el, menu)
       const had = { lines: new Set(before.lines), links: new Set(before.links) }
       let after = before
+      if (keeping && (c.kind === 'tab' || c.kind === 'switch') && firstOf(c.group)) {
+        // A row that moves on by itself: back to the first view before this one is tried.
+        const back = page.locator(`[data-mm-ctlid="${firstOf(c.group).id}"]`).first()
+        const isOn = await back.evaluate((node) => {
+          const has = (el, name) => el.hasAttribute(name) && el.getAttribute(name) !== 'false'
+          for (let p = node, hop = 0; p && hop < 3; p = p.parentElement, hop++) if (has(p, 'aria-current') || p.getAttribute('aria-pressed') === 'true' || p.getAttribute('aria-selected') === 'true' || p.getAttribute('aria-checked') === 'true' || /^(active|on|checked|selected|current)$/i.test(p.getAttribute('data-state') || '') || has(p, 'data-active') || has(p, 'data-selected') || has(p, 'data-current')) return true
+          return false
+        }).catch(() => true)
+        if (!isOn) {
+          await back.click({ timeout: 1500 }).catch(() => back.evaluate(node => node.click()).catch(() => {}))
+          await page.mouse.move(2, 2) // never left resting on the row: one that plays by itself reads that as a pause, and moves on when the pointer leaves
+          await page.waitForTimeout(650)
+          Object.assign(before, await look(el, menu))
+          had.lines = new Set(before.lines); had.links = new Set(before.links)
+        }
+      }
+      if (keeping) await page.evaluate(([id, kind]) => window.__mmS.begin(id, kind), [c.id, c.kind])
       // A menu responds when its own state changes or links appear. Page text is
       // not proof: a rotating headline changes it too.
       const responded = () => (menu ? after.flags !== before.flags || after.links.some(l => !had.links.has(l)) : after.state !== before.state)
@@ -299,7 +442,10 @@ try {
         if (responded()) c.how = 'hover'
       }
       if (!c.how && !c.isLink) {
-        await el.click({ timeout: 1500 })
+        await el.click({ timeout: recording ? 3000 : 1500 })
+        // A row of views that plays by itself waits while it is pointed at and may move on as the pointer leaves:
+        // the pointer goes at once, so the view that was chosen is the one that stays.
+        if (keeping && (c.kind === 'tab' || c.kind === 'switch')) await page.mouse.move(2, 2)
         await page.waitForTimeout(450)
         if (page.url().split('#')[0] !== startUrl) {
           // It was a way out of the page, not a menu. Come back and leave the rest alone.
@@ -311,6 +457,36 @@ try {
         if (responded()) c.how = 'click'
       }
       c.works = !!c.how
+      if (keeping) {
+        if (c.works) {
+          // The pointer off it first: a copy should not hold the look of a button under the pointer.
+          if (!menu) await page.mouse.move(2, 2)
+          c.state = await page.evaluate(() => window.__mmS.end()).catch(() => null)
+          // The page shows another view of the row than the one chosen (a demo that plays its steps moved on,
+          // or moved on as the pointer left). Back to the first view and choose it again, up to three times,
+          // each a little differently: the pointer gone at once, the pointer left on it while its scene plays,
+          // and last the copy taken with the pointer still on it. A copy is only kept of the view that was chosen.
+          for (let turn = 0; turn < 3 && c.state && c.state.moved !== undefined; turn++) {
+            c.state = null
+            const home = firstOf(c.group)
+            if (!home) break
+            const back = page.locator(`[data-mm-ctlid="${home.id}"]`).first()
+            await back.click({ timeout: 1500 }).catch(() => back.evaluate(node => node.click()).catch(() => {}))
+            await page.mouse.move(2, 2)
+            await page.waitForTimeout(650)
+            await page.evaluate(([id, kind]) => window.__mmS.begin(id, kind), [c.id, c.kind])
+            await el.click({ timeout: 3000 })
+            if (turn === 0) await page.mouse.move(2, 2)
+            await page.waitForTimeout(1300)
+            if (turn === 1) { await page.mouse.move(2, 2); await page.waitForTimeout(150) }
+            c.state = await page.evaluate(ms => window.__mmS.end(ms), turn === 0 ? 400 : 300).catch(() => null)
+            if (turn === 2) await page.mouse.move(2, 2)
+          }
+          if (c.state && c.state.moved !== undefined) c.state = null
+          if (c.state?.global) { c.global = true; c.state = null }
+          await shootCanvases(page, c.state)
+        } else await page.evaluate(() => window.__mmS.cancel()).catch(() => {})
+      }
       if (c.works) {
         const group = `${c.kind}${c.order}`
         if (pictured.size < 16 && (c.kind !== 'accordion' || ![...pictured].some(p => p.startsWith(group + '|')))) {
@@ -326,6 +502,25 @@ try {
         if (menu && links.length) c.links = links.slice(0, 60)
         // Put it back the way it was.
         if (c.kind === 'accordion') await el.click({ timeout: 1500 }).catch(() => {})
+        if (recording && c.kind === 'accordion') {
+          // An item that was open when the page loaded and closed when this one opened: open again.
+          await page.waitForTimeout(350)
+          const again = await page.evaluate(() => { let n = 0; for (const t of document.querySelectorAll('[data-mm-acc="1"]')) if (!window.__mmS.openFlag(t)) { t.click(); n++ } return n }).catch(() => 0)
+          if (again) await page.waitForTimeout(500)
+        }
+        if (recording && (c.kind === 'tab' || c.kind === 'switch')) {
+          // Back to the first view: every copy is the difference from the page as it loads.
+          const home = firstOf(c.group)
+          if (home) {
+            const back = page.locator(`[data-mm-ctlid="${home.id}"]`).first()
+            await back.click({ timeout: 1500 }).catch(() => back.evaluate(node => node.click()).catch(() => {}))
+            await page.mouse.move(2, 2) // never left resting on the row: one that plays by itself reads that as a pause, and moves on when the pointer leaves
+            await page.waitForTimeout(650)
+          } else if (c.kind === 'switch' && c.group && !found.clicks.some(x => x !== c && x.group === c.group)) {
+            await el.click({ timeout: 1500 }).catch(() => {}) // a single on / off button: off again
+            await page.waitForTimeout(500)
+          } else stuck.add(c.group)
+        }
         if (menu) {
           await page.keyboard.press('Escape').catch(() => {})
           await page.mouse.move(2, 2)
@@ -342,6 +537,82 @@ try {
       }
     } catch (e) { c.skipped = true; c.error = String(e?.message || e).split(String.fromCharCode(10))[0].slice(0, 160) }
   }
+
+  if (recording) {
+    // Does opening one item close the others? Seen while recording when an item
+    // was open from the start; otherwise two of a list are opened to find out.
+    const lists = new Map()
+    for (const c of found.clicks) if (c.kind === 'accordion' && c.works && c.state && c.group) { if (!lists.has(c.group)) lists.set(c.group, []); lists.get(c.group).push(c) }
+    for (const items of [...lists.values()].slice(0, 8)) {
+      let exclusive = items.some(c => c.state.exclusive)
+      if (!exclusive && items.length >= 2) {
+        try {
+          const [a, b] = items.map(c => page.locator(`[data-mm-ctlid="${c.id}"]`).first())
+          const open = node => node.evaluate(t => window.__mmS.openFlag(t))
+          if (!(await open(a))) { await a.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {}); await a.click({ timeout: 1500 }); await page.waitForTimeout(450) }
+          if (await open(a)) {
+            await b.click({ timeout: 1500 })
+            await page.waitForTimeout(600)
+            exclusive = !(await open(a))
+            for (const node of [b, a]) if (await open(node)) { await node.click({ timeout: 1500 }).catch(() => {}); await page.waitForTimeout(250) }
+          }
+        } catch {}
+      }
+      if (exclusive) for (const c of items) c.exclusive = true
+    }
+    // The buttons inside an open menu: the menu is opened again for each, the button used, and the panel copied as it then is.
+    const nested = found.clicks.filter(c => c.kind === 'menu' && c.state?.subs?.length)
+    if (nested.length) {
+      // Nothing here may leave the page: a button that goes somewhere is stopped at the door.
+      const guard = (route) => { const r = route.request(); return r.isNavigationRequest() && r.frame() === page.mainFrame() ? route.abort() : route.continue() }
+      await page.route('**/*', guard).catch(() => {})
+      let budget = 24
+      let left = false
+      for (const c of nested) {
+        c.state.subStates = []
+        const el = page.locator(`[data-mm-ctlid="${c.id}"]`).first()
+        // Escape may only step back one level inside the menu, so it is asked more than once, then the close button, then the menu's own button.
+        const isOpen = () => page.evaluate(() => window.__mmS.subOpen()).catch(() => false)
+        const shut = async () => {
+          await page.mouse.move(2, 2).catch(() => {})
+          for (let i = 0; i < 3 && await isOpen(); i++) { await page.keyboard.press('Escape').catch(() => {}); await page.waitForTimeout(350) }
+          if (!await isOpen()) return
+          const x = page.locator('[aria-label*="close" i]:visible').first()
+          if (await x.count().catch(() => 0)) await x.click({ timeout: 1500 }).catch(() => {})
+          else await el.click({ timeout: 1500, force: true }).catch(() => {})
+          await page.waitForTimeout(400)
+        }
+        for (const sub of c.state.subs) {
+          if (budget-- <= 0 || left) break
+          try {
+            await el.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {})
+            await page.mouse.move(2, 2)
+            await page.evaluate(([id, kind]) => window.__mmS.begin(id, kind), [c.id, c.kind])
+            if (c.how === 'hover') await el.hover({ timeout: 1500, force: true })
+            else await el.click({ timeout: 3000 })
+            await page.waitForTimeout(450)
+            const again = await page.evaluate(() => window.__mmS.end()).catch(() => null)
+            // The same buttons in the same order as the first time, or the menu did not come back as it was.
+            if (!again?.subs || again.subs.map(s => s.text).join('|') !== c.state.subs.map(s => s.text).join('|')) { await shut(); break }
+            await page.locator(`[data-mm-subid="${sub.k}"]`).first().click({ timeout: 2000 })
+            await page.waitForTimeout(250)
+            if (page.url().split('#')[0] !== startUrl) { left = true; break }
+            const got = await page.evaluate(() => window.__mmS.subSnap()).catch(() => null)
+            if (got) { await shootCanvases(page, got); c.state.subStates.push({ k: sub.k, text: sub.text, parts: got.parts, css: got.css }) }
+          } catch {}
+          await shut()
+        }
+        if (left) break
+      }
+      await page.unroute('**/*', guard).catch(() => {})
+    }
+    let assetMap = {}
+    if (typeof flags.sections === 'string') { try { assetMap = JSON.parse(await readFile(join(dirname(resolve(flags.sections)), 'assets', 'assets.json'), 'utf8')) } catch {} }
+    saved = await saveStates({ outBase, width, prefix, controls: [...found.clicks, ...found.initials], assetMap }).catch(() => null)
+  }
+  // The copies live in their own file; this record stays small.
+  for (const c of found.clicks) { c.recorded = recording ? !!c.state : undefined; delete c.state; delete c.trigger; delete c.tc; delete c.id; delete c.open0 }
+  if (menusOnly) found.clicks = found.clicks.filter(c => c.kind === 'menu')
 
   // A canvas scene is drawn by a script: no code and no file carries it. A
   // still of each one, as this browser drew it, can stand in its place.
@@ -424,11 +695,14 @@ const lines = menusOnly
       `Behavior of ${served.shown}`,
       `  on scroll: ${sum('reveals')} elements fade or slide in   looping animations: ${sum('looping')}   pinned: ${sum('pinned')}`,
       `  hover: ${reacting} of ${record.hovers.length} buttons and links react`,
-      `  open: ${opened('accordion', 'tab')} accordion items and tabs respond   menus: ${opened('menu')} open`,
+      `  open: ${opened('accordion', 'tab', 'switch')} accordion items, tabs and view switches respond   menus: ${opened('menu')} open`,
       `  not code: ${sum('videos')} videos, ${sum('canvases')} canvases, ${sum('embeds')} embeds   carousels: ${sum('carousels')}   forms: ${sum('forms')}`,
       record.canvases?.length ? `  a still of ${record.canvases.length} canvas ${record.canvases.length === 1 ? 'scene' : 'scenes'}, as drawn here${record.canvases.some(c => c.empty) ? ` (${record.canvases.filter(c => c.empty).length} came out empty)` : ''}  ->  ${short(outBase)}-canvas/` : null,
       `  ->  ${short(outBase)}.json`
     ]
+const pageWide = record.clicks.filter(c => c.global).length
+if (recording && pageWide) lines.splice(lines.length - 1, 0, `  ${pageWide} of them change the whole page (a color theme, a language): not copied, and not asked of the build`)
+if (recording) lines.splice(lines.length - 1, 0, saved ? `  kept for the build: what ${saved.controls} of them show once used, as markup with its styles (${Math.round(saved.size / 1024)} KB, ${saved.files} pictures)  ->  ${short(saved.file)}` : '  nothing to keep for the build: no control changed the page when used')
 
 if (typeof flags.against === 'string') {
   const live = JSON.parse(await readFile(flags.against, 'utf8'))
@@ -468,14 +742,16 @@ if (typeof flags.against === 'string') {
   const pairKey = c => `${c.order}|${c.kind}|${norm(c.text)}`
   const mineByKey = new Map(record.clicks.map(c => [pairKey(c), c]))
   const groupsLive = new Map()
+  // A control outside every section (a floating help button, a chat bubble) is not in the capture, so the build is not asked for it.
+  const outside = live.clicks.filter(c => c.works && !c.global && c.order === 0)
   for (const c of live.clicks) {
-    if (!c.works) continue
+    if (!c.works || c.global || c.order === 0) continue
     const k = `${c.order}|${c.kind}`
     if (!groupsLive.has(k)) groupsLive.set(k, [])
     groupsLive.get(k).push(c)
   }
-  const plural = { accordion: 'accordion items', tab: 'tabs', menu: 'menus' }
-  const missingMarkup = { accordion: 'an expandable button or <details>', tab: 'role="tab"', menu: 'a button with aria-expanded or aria-haspopup' }
+  const plural = { accordion: 'accordion items', tab: 'tabs', menu: 'menus', switch: 'view switches' }
+  const missingMarkup = { accordion: 'an expandable button or <details>', tab: 'role="tab"', menu: 'a button with aria-expanded or aria-haspopup', switch: 'a row of buttons with one marked as current' }
   for (const [k, items] of groupsLive) {
     const [order, kind] = k.split('|')
     const sameLive = live.clicks.filter(x => String(x.order) === order && x.kind === kind)
@@ -512,12 +788,13 @@ if (typeof flags.against === 'string') {
   ]
   const at = menusOnly ? ` at ${width} px` : ''
   lines.push(
-    ...said(`Interactive controls${at}`, tally.works, menusOnly ? 'menus' : 'accordions, tabs and menus (operated by the check)', 'Wire these:'),
+    ...said(`Interactive controls${at}`, tally.works, menusOnly ? 'menus' : 'accordions, tabs, view switches and menus (operated by the check)', 'Wire these:'),
     ...said(`Presence only${at}`, tally.presence, 'carousels, forms, videos and embeds (counted, not operated)', 'Review missing elements; their behavior needs a manual check:'),
     ...said('Effects', tally.effects, 'scroll-in, looping animations, pinned elements, hover', 'Optional, the page is complete without them:')
   )
+  if (outside.length) lines.push('', `Not counted: ${outside.length} control${outside.length > 1 ? 's' : ''} outside the captured sections (${outside.slice(0, 3).map(c => `"${c.text || '(icon)'}"`).join(', ')}${outside.length > 3 ? ', ...' : ''}), added by the page around them. Build ${outside.length > 1 ? 'them' : 'it'} only if the user wants ${outside.length > 1 ? 'them' : 'it'}: the record has what ${outside.length > 1 ? 'each' : 'it'} showed.`)
   if (checks === 0) lines.push('', `Nothing to check${at} on the live page.`)
   const liveBase = String(flags.against).replace(/\.json$/i, '')
-  if (tally.works.gaps.some(g => / (accordion items|tabs|menus) do not open/.test(g))) lines.push('', `  What each one shows when opened (text, link lists): ${short(liveBase)}.json`, `  How each one looks open on the live page: ${short(liveBase)}-open/`, `  How yours look open, to compare by eye: ${short(outBase)}-open/`)
+  if (tally.works.gaps.some(g => / (accordion items|tabs|menus|view switches) do not open/.test(g))) lines.push('', `  What each one shows when opened (text, link lists): ${short(liveBase)}.json`, `  How each one looks open on the live page: ${short(liveBase)}-open/`, `  How yours look open, to compare by eye: ${short(outBase)}-open/`)
 }
 console.log(lines.join('\n'))

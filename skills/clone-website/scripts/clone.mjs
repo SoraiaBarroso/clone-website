@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { fail, parseArgs } from './lib.mjs'
+import { fail, loadChromium, parseArgs } from './lib.mjs'
 import { captureName } from './preview.mjs'
 
 const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'by-section', 'fresh', 'allow-partial', 'reference'])
@@ -43,6 +43,9 @@ const step = (title, script, args) => {
   if (r.status !== 0) process.exit(r.status ?? 1)
 }
 const passed = ['max-credits', 'theme', 'skip', 'tokens', 'from', 'sections'].flatMap(name => (typeof flags[name] === 'string' ? [`--${name}`, flags[name]] : []))
+
+// Checked before the capture, so a first run stops here and not after the page is read.
+await loadChromium()
 
 console.log('This takes 3 to 8 minutes. If it is cut short, run the remaining steps one by one: nothing already done is lost.')
 step('1 of 4  Capture', 'fetch-page.mjs', [pageUrl.href, '--out', cap, ...passed, ...(flags['by-section'] ? ['--by-section'] : []), ...(flags.fresh ? ['--fresh'] : [])])

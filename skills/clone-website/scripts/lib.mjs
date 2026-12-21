@@ -8,7 +8,7 @@ import { createRequire } from 'node:module'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-export const VERSION = '0.6.0'
+export const VERSION = '0.7.0'
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms))
 
@@ -47,9 +47,12 @@ export function inheritedTextRule (selector, inherits) {
 // English-speaking visitor would get it, so the measurement does the same: a
 // site that picks a language from the visitor's browser then shows this machine
 // what was captured, not a translation of it. --locale changes it.
+// The same goes for the color scheme. A dark capture (--theme dark) was read
+// by a browser that says it prefers dark, so the live page and the build are
+// measured by one that says the same; any other capture is measured in light.
 export function pageLocale (flags) {
   const locale = typeof flags.locale === 'string' && flags.locale ? flags.locale : 'en-US'
-  return { locale, extraHTTPHeaders: { 'Accept-Language': `${locale},${locale.split('-')[0]};q=0.9` } }
+  return { locale, colorScheme: flags.theme === 'dark' ? 'dark' : 'light', extraHTTPHeaders: { 'Accept-Language': `${locale},${locale.split('-')[0]};q=0.9` } }
 }
 
 export function parseArgs (argv, booleans = []) {
@@ -149,7 +152,8 @@ export async function loadChromium () {
       } catch {}
     }
   }
-  const dir = join(decodeURIComponent(here.pathname).replace(/^\/([A-Za-z]:)/, '$1'))
+  // Forward slashes and no trailing one: a path that ends in \" closes no quote in Git Bash.
+  const dir = decodeURIComponent(here.pathname).replace(/^\/([A-Za-z]:)/, '$1').replace(/\/+$/, '')
   // "cd, then install": with --prefix npm would add the folder it is run from as a dependency.
   fail(`The screenshot scripts need playwright-core (it drives the Chrome already on this machine, nothing else is fetched).\nAdd it once:\n\n  cd "${dir}" && npm install\n`, 3)
 }

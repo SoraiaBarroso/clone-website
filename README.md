@@ -3,8 +3,8 @@
 **Clone a website with your AI agent, then measure how close it is.**
 
 Website cloners guess from a screenshot. This skill builds the page from its real code,
-compares the build with the live page section by section, fixes what differs, then wires
-the menus, accordions and tabs until they work like the original.
+with its menus, tabs and accordions already working, then compares the build with the
+live page section by section and fixes what differs.
 
 ```
 npx skills add SoraiaBarroso/clone-website
@@ -19,9 +19,13 @@ npx skills add SoraiaBarroso/clone-website
   animations, the favicon, the design tokens and the site's design as a DESIGN.md
 - Loop one, the look: the build is measured against the live page at desktop and phone
   width, and the agent fixes the sections under the mark
-- Loop two, the behavior: the live page's menus, tabs and accordions are opened and
-  recorded (their text, their links, a picture of each one open), and the agent wires
-  the build until each one opens the same way
+- Menus, tabs and accordions work from the first build: each one is used once on the
+  live page, what it showed is copied with its styles, and the build shows that copy
+  when you use the same control. No code for the agent to write
+- Loop two, the behavior: a check uses each control in the build and compares it with
+  the live page, and the agent writes what is left (a form, a carousel)
+- Light or dark: when a site has both looks the agent asks which one you want, and the
+  clone is built and measured in that one
 - Close from the first pass: on 24 well-known homepages the middle result is an 89% match
   at desktop width, before the agent fixes anything
 - Works in the Claude app too: with the [MiroMiro plugin](https://claude.ai/plugins/id/32ade7f0-310f-4a81-8423-3f831ffba859%40anthropic-plugin-directory) no API key is needed
@@ -40,8 +44,8 @@ agent:  captures the page         15 sections as code, the design file, 53 image
         builds it in your project  one component per section, assets served locally
         measures it                100% match at 1440 px, 15 of 15 sections over 90
         fixes the low ones         worst section first, measuring after each change
-        wires what it does         dropdowns, phone menu, accordion, tabs, checked
-                                   against what the live page showed when opened
+        checks what it does        dropdowns, phone menu, accordion and tabs come with
+                                   the build; each is compared with the live page
         reports                    the numbers, what is left, what it cost
 ```
 
@@ -50,14 +54,14 @@ agent:  captures the page         15 sections as code, the design file, 53 image
 ```mermaid
 flowchart LR
     A[Paste a URL] --> B[Capture<br>every section as code,<br>images, fonts, icons,<br>videos, design file]
-    B --> C[Build<br>one component a section,<br>in your project]
+    B --> C[Build<br>one component a section,<br>menus, tabs and accordions<br>working as recorded]
     C --> D[Measure<br>live page vs build,<br>section by section]
     D --> E{Every section<br>at 90 or above?}
     E -- no --> F[Fix the worst section]
     F --> D
     E -- yes --> G[Check behavior<br>menus, tabs, accordions,<br>hover, scroll]
     G --> I{Every working part<br>opens like the original?}
-    I -- no --> J[Wire one:<br>links and picture<br>from the live page]
+    I -- no --> J[Wire what is left:<br>links and picture<br>from the live page]
     J --> G
     I -- yes --> H[Report the numbers]
 ```
@@ -261,7 +265,7 @@ node clone.mjs https://example.com --out site
 Summary
   1440 px: 100% match, 15 of 15 sections at or above 90
   390 px: 99% match, 14 of 14 sections at or above 90
-  interactive controls (accordions, tabs, menus): 0 of 3 passed the interaction check  <- wire the rest
+  interactive controls (accordions, tabs, view switches, menus): 3 of 3 passed the interaction check
   feature presence only (carousels, forms, videos, embeds): 1 of 1 present; behavior not tested
   effects (scroll-in, loops, hover): 39 of 54 match (optional)
 ```
@@ -336,10 +340,11 @@ the agent how.
 picture to imitate. This gives it the page's code, then checks the result with a
 measurement instead of the model's own opinion.
 
-**Does it copy the JavaScript?** No. You get markup, styles and files. The agent writes
-the menus, tabs and accordions in your framework from a record of what the live page
-showed when each was opened, and a check tells it when they work. Carousels and forms
-it wires too; those are counted, and trying them is up to you.
+**Does it copy the JavaScript?** No. You get markup, styles and files. Menus, tabs and
+accordions work anyway: the skill uses each one on the live page, copies what it showed,
+and the build shows that copy when the same control is used. A check compares the two.
+Carousels and forms the agent writes in your framework; those are counted, and trying
+them is up to you.
 
 **Can I clone any site?** Sites behind a login and sites that refuse automated browsers
 cannot be captured. For a site you do not own, see the last section.

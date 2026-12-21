@@ -1,9 +1,83 @@
-# Wiring what the page does
+# What the page does
 
-The capture is markup and styles. The behavior check exercises menus, accordions and
-tabs, and compares their visible response. It only counts carousels, forms, videos and
+The capture is markup and styles. What a menu, a tab, an accordion item or a view switch
+shows when it is used was a script on the live page, so it is recorded there and
+replayed in the build. The behavior check then uses each of them in the build and
+compares the response with the live page's. It only counts carousels, forms, videos and
 embeds; it does not prove that they work. Implement and manually check those in the
 project's own framework.
+
+## The record and the replay
+
+`measure.mjs live` runs the behavior pass over the live page at 1440 px and at 390 px.
+For each control it finds, it:
+
+1. puts the page at rest and notes every element of the section, where it is and how it
+   looks;
+2. uses the control (hover or click), waits until the page has stopped changing, and
+   works out what is different: parts that changed, parts that are new, parts that are
+   gone;
+3. copies each of those parts as markup with its styles written on it (no class names,
+   so no stylesheet of the page is needed), with the pictures it uses;
+4. puts the control back, so the next copy is again a difference from the page as it
+   was captured.
+
+A row of tabs or view buttons starts from the one the capture shows as chosen. A row
+that plays its views by itself (a demo that steps through three states) is handled with
+care: the pointer never rests on it, and a copy is kept only when the button that was
+clicked is still the chosen one at the moment of the copy. If the row has moved on, the
+view is chosen again, up to three times; a view that never holds gets no copy and shows
+up in the check as a line to wire. The build does not play such a row by itself: it
+shows the first view until a button is used. A menu
+that opens a new layer over the page is copied as that layer, with where it stood
+against its button. The buttons inside an open menu (a group that unfolds, a list that
+slides in on the phone) are tried too, one by one, with the menu opened again for each.
+Nothing is followed or submitted: a button that would leave the page is stopped.
+
+The copies are saved next to the record:
+
+| File | Holds |
+|---|---|
+| `<cap>/shots/live-behavior-states.json` | the copies taken at 1440 px |
+| `<cap>/shots/live-behavior-390-states.json` | the copies taken at 390 px |
+| `<cap>/shots/live-behavior-states/`, `live-behavior-390-states/` | pictures the copies use that the capture did not already have |
+
+`assemble.mjs` (and `place.mjs`) turn them into two files in the build:
+`behavior-data.js`, the copies, and `behavior.js`, the script that replays them. On
+load it finds each recorded button in the build (by its place in the section, checked
+against its words) and the parts it changes, and from then on:
+
+- a click on an accordion item swaps in the open copy, and a second click puts the
+  captured markup back; in a list where the live page keeps one item open, opening one
+  closes the other;
+- a click on a tab or a view button swaps in that view; the one the capture shows first
+  puts the captured markup back;
+- a menu opens on hover or on click, as on the live page, placed against its button;
+  it closes on Escape, on a click outside, on its close button and when a link in it is
+  chosen. A full-screen menu locks the page's scroll while it is open;
+- a button inside an open menu swaps in the panel recorded for it, and a back button
+  returns to the first one.
+
+Above 700 px the build uses the copies taken at 1440 px, below it the ones taken at
+390 px, and it changes over when the window crosses that width.
+
+What the record leaves out, on purpose:
+
+- a control that changes the whole page (a color theme, a language): the record says
+  so (`global` on its entry) and the check does not ask the build for it;
+- controls outside the captured sections (a chat bubble, a cookie banner);
+- what a panel does after it has opened: an animation inside it, a demo that keeps
+  advancing. The copy is the settled state;
+- more than 12 accordion items, 8 tabs, 8 view buttons or 8 menus in one section, and
+  a single copy of more than 1,400 elements.
+
+`window.__mmBehaviorState` in the build's console lists `wired` (each control with
+how many of its parts were found), `missing` (a recorded control whose button is not
+in the build) and `own` (controls you took over). To take a control over, put
+`data-mm-own` on its button, or on a parent for every control inside it; the script
+then leaves it alone and you wire it as described under "The parts, one by one".
+
+Do not edit `behavior-data.js` or `behavior.js`: the next build writes them again.
 
 ## The loop
 
@@ -14,10 +88,11 @@ node <skill>/scripts/measure.mjs build <cap> <build> --only behavior
 It takes about a minute. It opens the build at 1440 px and at 390 px, tries everything
 the live page had, and prints three lists:
 
-- **Interactive controls** (accordions, tabs and menus): the check operates these and
-  compares their visible response. Each line under "Wire these" is one interaction to
-  build. This list is the loop: wire one line, run the check, read the list again, until
-  it says `all N match the live page`.
+- **Interactive controls** (accordions, tabs, view switches and menus): the check
+  operates these and compares their visible response. With the replay in place the list
+  normally says `all N match the live page`. Each line under "Wire these" is a control
+  the replay did not cover: find out why (`window.__mmBehaviorState`), fix that or wire
+  it by hand, run the check, read the list again.
 - **Presence only** (carousels, forms, videos and embeds): the check counts these but
   does not operate them. A matching count is not evidence that they work; test them by
   hand. Forms are never submitted by the check.
@@ -37,13 +112,15 @@ under `clicks`, one entry for each thing that opened on the live page:
 | Field | Meaning |
 |---|---|
 | `order` | The section it is in (`data-mm-section`). `0` is outside the sections. |
-| `kind` | `accordion`, `tab` or `menu` |
+| `kind` | `accordion`, `tab`, `switch` (a row of view buttons) or `menu` |
 | `text` | The words on the button |
 | `how` | `hover` or `click`: what opened it |
 | `shows` | The text that appeared and was nowhere else on the page. Words the page already had (a link that is also in the footer) are left out, so this is a hint, not the full content |
 | `links` | For a menu: each link that appeared, as `title \| description -> address`, up to 60 |
 | `grew` | For an accordion or tab: how many px taller the section got |
 | `picture` | A picture of the page with it open |
+| `recorded` | `true` when a copy of what it showed is in the states file |
+| `global` | `true` when it changes the whole page (a theme, a language): not copied, not checked |
 
 The pictures are in `<cap>/shots/live-behavior-open/` (`live-behavior-390-open/` for the
 phone). Look at them before building a menu: the link list says what is in the panel,
@@ -52,8 +129,9 @@ the same pictures of your build to `<cap>/shots/build-behavior-open/` (and
 `build-behavior-390-open/`): open the two side by side and compare by eye. A picture is
 one screen, so a long phone menu shows its first screen only.
 
-Up to 8 accordion items, 6 tabs and 8 menus are tried per section, and one accordion
-item per section is pictured. A section with 12 questions reports "8 of 8": wire all 12.
+Up to 12 accordion items, 8 tabs, 8 view buttons and 8 menus are tried per section, and
+one accordion item per section is pictured. A section with 20 questions reports
+"12 of 12": the other 8 have no copy, wire those by hand.
 The count in the summary is one check per kind per section, so "3 of 3" can stand for
 8 accordion items, 4 menus and the phone menu.
 
@@ -61,12 +139,14 @@ The count in the summary is one check per kind per section, so "3 of 3" can stan
 
 The check finds a part in the build by its markup, in the same section as on the live
 page, then by the same words on it. If the markup is not there, the line says "not in
-the build as ...". Keep the captured buttons as they are and add behavior to them.
+the build as ...". Keep the captured buttons as they are: the replay finds them the
+same way.
 
 | Part | Found as | Passes when |
 |---|---|---|
 | Accordion item | `details > summary`, or a `button[aria-expanded]` outside the header | a click changes its state **and** the section's height (taller when it opens; an item that starts open and closes counts too) |
 | Tab | `[role="tab"]` inside `[role="tablist"]` | a click changes its state (`aria-selected`, or the panel's size or text) |
+| View switch | a row of 2 to 12 buttons with exactly one marked as chosen (`aria-pressed`, `aria-current`, `data-state`, an `active` class), or a `[role="switch"]` | a click changes which one is marked, or the section's content |
 | Menu | `[aria-haspopup]`, anything with `aria-expanded` in the header or nav, or an icon-only header button named menu, nav, burger, toggle or drawer | hover or click shows at least half of the links the live menu showed |
 | Carousel, form, video, embed | counted per section | the build has as many as the live page |
 
@@ -75,9 +155,10 @@ never submits a form, drags a carousel or plays a video. Test their behavior by 
 
 ## The parts, one by one
 
-Put scripts in the project's components, or in `js/site.js` for a plain site, and
-open-state styles in `css/fixes.css`. Neither file is overwritten when `assemble.mjs`
-runs again.
+For what the replay does not cover: a control the record missed, one you took over with
+`data-mm-own`, a carousel, a form. Put scripts in the project's components, or in
+`js/site.js` for a plain site, and open-state styles in `css/fixes.css`. Neither file
+is overwritten when `assemble.mjs` runs again.
 
 **Accordion.** The answers are already in the capture, closed, usually as a sibling of
 the button with a height of zero. Toggle `aria-expanded` on the button and write the
@@ -140,6 +221,8 @@ that darkens): write it as `parent:hover child { ... }`.
 
 - "outside the sections": an overlay or a bar the page adds around its sections (a
   cookie banner, falling snow, a chat button). Leave it unless the user asks for it.
+  A button of that kind that opens something is listed under "Not counted" and is not
+  part of the interactive count.
 - A looping animation with another name in the build: the page may have swapped it for
   a seasonal one between the capture and the live shot.
 - A pinned element in a section "moved by a script": it belongs to that section's demo.

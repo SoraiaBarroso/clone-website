@@ -1,9 +1,9 @@
 ---
 name: clone-website
-description: Clone a live web page into the user's own stack from its real code, then measure the result against the live page, fix what differs, and wire its menus, accordions and tabs until they work like the original. Use when the user asks to clone, rebuild, recreate, copy, port or migrate a page or a site ("clone this page in Next.js", "move our site off WordPress", "recreate this landing page in my project"), and wants a working page rather than one section or a mood. Runs on the MiroMiro plugin or connector where that is connected (the Claude app), or on a MiroMiro API key, with Node 18 or newer and Chrome.
+description: Clone a live web page into the user's own stack from its real code, with its menus, tabs, accordions and view switches already answering as on the live page, then measure the result against the live page and fix what differs. Use when the user asks to clone, rebuild, recreate, copy, port or migrate a page or a site ("clone this page in Next.js", "move our site off WordPress", "recreate this landing page in my project"), and wants a working page rather than one section or a mood. Runs on the MiroMiro plugin or connector where that is connected (the Claude app), or on a MiroMiro API key, with Node 18 or newer and Chrome.
 license: MIT
 compatibility: Needs a shell, Node 18 or newer, Google Chrome (or Edge), and either the MiroMiro plugin or connector, or a free MiroMiro API key in MIROMIRO_API_KEY.
-metadata: {"version": "0.6.0", "openclaw": {"emoji": "🪞", "homepage": "https://miromiro.app/api/clone-website", "primaryEnv": "MIROMIRO_API_KEY", "requires": {"bins": ["node"]}}}
+metadata: {"version": "0.7.0", "openclaw": {"emoji": "🪞", "homepage": "https://miromiro.app/api/clone-website", "primaryEnv": "MIROMIRO_API_KEY", "requires": {"bins": ["node"]}}}
 ---
 
 # Clone a page from its real code, then measure it
@@ -15,15 +15,19 @@ It splits the work between what an API can read and what an agent can do:
 - **The MiroMiro API reads the page** in a real browser and returns everything it can
   read: each section as code with the values the page really uses, the images, fonts,
   icons, videos, audio and animation files, the design tokens and a design file.
+- **Scripts record what the page does.** On the live page they use each menu, tab,
+  accordion item and view switch once, and copy what it showed, with its styles. The
+  build replays those copies, so the controls answer from the first build on, with no
+  code written by you.
 - **Scripts measure.** They compare your build with the live page section by section, in
   how it looks at desktop and phone width, and in what it does when someone hovers,
   clicks and scrolls.
 - **You do what neither can**: place the code in the user's project, read the report,
-  find the cause of each difference, and write the parts that were a script on the live
-  page (the menu that opens, the accordion, the tabs). Then you measure again.
+  find the cause of each difference, and write what no copy covers (a form, a carousel,
+  a control the record missed). Then you measure again.
 
 So the skill is two loops, one after the other: fix how it looks until the sections are
-at the mark, then wire what it does until the interactive controls match.
+at the mark, then check what it does and wire the few parts that are left.
 
 Two rules follow from this, and most of this file is their consequences:
 
@@ -49,7 +53,7 @@ Bash, write script paths as `C:/...`.
 | 2. Reference | `node <skill>/scripts/measure.mjs live <cap>` |
 | 3. Build | `assemble.mjs` (plain site) or `place.mjs` + `localize.mjs` (React, Vue) |
 | 4. Look: measure, fix, repeat | `node <skill>/scripts/measure.mjs build <cap> <build>` |
-| 5. Behavior: wire, check, repeat | `node <skill>/scripts/measure.mjs build <cap> <build> --only behavior` |
+| 5. Behavior: check, wire what is left | `node <skill>/scripts/measure.mjs build <cap> <build> --only behavior` |
 | 6. Media, head and links | `<cap>/media/`, then one last full measure |
 
 **No project, just "clone this page"?** One command runs steps 1 to 4 into a plain HTML
@@ -71,7 +75,7 @@ not make a capture partial: it is listed in the notes.
 
 ## Before the first command
 
-Settle three things. Read what you can from the project; ask only what you cannot find.
+Settle four things. Read what you can from the project; ask only what you cannot find.
 
 1. **Whose page it is.** Text, logos, images and font files belong to the site's owner.
    Cloning is for a site the user owns or is licensed to use (a migration, a client's
@@ -103,6 +107,20 @@ Settle three things. Read what you can from the project; ask only what you canno
      site's, so sizes and colors follow the *project's* Tailwind theme where the two
      differ. Never trust them unmeasured: if the first measured pass is well under the
      `html` capture's, use `html` for the page.
+4. **Light or dark.** A clone has one look. If the user named one ("the dark version"),
+   use it. If not, find out whether the page has both, which costs nothing:
+
+   ```
+   node <skill>/scripts/theme.mjs <url>
+   ```
+
+   `one`: capture the page as it is and do not ask. `both`: the page follows the
+   visitor's system setting, so ask the user once, "light or dark?". Light needs no
+   option. For dark, add `--theme dark` to `fetch-page.mjs` or `clone.mjs` (with the
+   MiroMiro tools: `theme: "dark"` on `extract_page` and `extract_code`, and
+   `--theme dark` on `fetch-page.mjs --from`). The capture remembers it, and every
+   later step measures the live page and the build in that look. A light / dark button
+   of the page's own is not rebuilt: the clone stays in the look it was captured in.
 
 ## 1. Capture
 
@@ -167,7 +185,8 @@ For the Claude app and anywhere else the tools are connected and no key is set. 
 read the page, and their preview link brings the code to this machine as files. Do not
 copy code out of a tool result: it is shortened to fit the chat, the link has all of it.
 
-1. Call `extract_page` with the `url` and `framework: "html"`. While the result says
+1. Call `extract_page` with the `url` and `framework: "html"` (and `theme: "dark"` when
+   the user chose the dark look; then give `--theme dark` in step 2 too). While the result says
    `complete: false`, call it again (the page is charged once). Keep `pagePreviewUrl`.
    On a free plan it answers `site_requires_plan`: call `extract_code` with
    `framework: "html"` instead, then once per `selector` in its `sections` list, and keep
@@ -251,9 +270,20 @@ width a second time: a section whose side margins still differ from the live pag
 390 px gets the live ones, and the change is kept only when the section lands nearer.
 A section whose root is sticky on the live page (a header that follows the page down)
 has its wrapper pinned the same way, since the root can only hold on as far as its
-wrapper reaches. It also creates two files for you,
-linked last and never overwritten: **`css/fixes.css`** for style fixes and open states,
-**`js/site.js`** for the behavior you wire. Go to step 4.
+wrapper reaches.
+
+It also makes the page's controls work. Step 2 used each menu, tab, accordion item and
+view switch on the live page and kept a copy of what it showed. `assemble.mjs` writes
+those copies to `js/behavior-data.js` and a small script, `js/behavior.js`, that shows
+the right one when the control is used: the dropdown under its button, the phone menu
+as its sheet (with the groups inside it), the answer under its question, the panel of
+the chosen tab. Both files are written again on every run: do not edit them. The line
+"N menus, tabs, accordion items and view switches answer as on the live page" in the
+output says how many.
+
+Last, it creates two files for you, linked after everything else and never overwritten:
+**`css/fixes.css`** for style fixes, **`js/site.js`** for behavior you add. Go to
+step 4.
 
 **A React or Vue project:**
 
@@ -270,6 +300,11 @@ containers, and prints the imports and the page composition. Then:
   `node <skill>/scripts/localize.mjs --map <cap>/assets/assets.json --base clone/ <components folder>`.
   Write the base without a leading slash: it is taken from the site root.
 - compose the page from the printed lines and serve it.
+- make the controls work: `place.mjs` wrote `behavior.js` next to the components (with
+  its data and runtime files) and printed one line to add to the page, an import that
+  runs in the browser once the sections are on the page (`useEffect` in React,
+  `onMounted` in Vue). Give `place.mjs` the same `--base` as `localize.mjs` and copy the
+  pictures it names into `public/<base>behavior/`.
 
 That first pass is the capture itself in the user's project, nothing retyped. Measure it
 (step 4) before you change anything. [references/build.md](references/build.md) covers
@@ -336,12 +371,12 @@ demo caught on another frame, a countdown or a date, a cookie banner on the live
 canvas. When a section is low for one of those reasons, say which, and do not bend
 the build to match one frame of an animation.
 
-## 5. The behavior: wire, check, wire again
+## 5. The behavior: check it, wire what is left
 
 The capture is markup and styles. Hover, focus and pressed states and looping CSS
-animations come with it. The check exercises menus, accordions and tabs. It only counts
-carousels, forms, videos and embeds; it does not operate them. Wiring interactive controls
-is your part, and it is a loop like step 4:
+animations come with it. Menus, tabs, accordion items and view switches come from the
+record of the live page (step 3): the build shows, for each one, the copy of what the
+live page showed. Your part here is to check that, and to wire what no copy covers:
 
 ```
 node <skill>/scripts/measure.mjs build <cap> <build url or index.html> --only behavior
@@ -349,33 +384,42 @@ node <skill>/scripts/measure.mjs build <cap> <build url or index.html> --only be
 
 It takes about a minute and prints three lists.
 
-**Interactive controls** are accordions, tabs and menus (the phone menu is tested at
-390 px). Their state and visible response are exercised by the check. Lines under
-"Wire these" identify an interaction that still needs implementation:
+**Interactive controls** are accordions, tabs, view switches and menus (the phone menu
+is tested at 390 px). The check uses each one in the build and compares the response
+with the live page's. With the record in place this list normally reads
+`all N match the live page`. A line under "Wire these" is a control the record did
+not cover:
 
 ```
-01: 4 of 4 menus do not open as on the live page: "Features" (on hover, the live page
+01: 1 of 4 menus do not open as on the live page: "Features" (on hover, the live page
     shows 17 links: Website to code, Design system, ...)
-13: 8 of 8 accordion items do not open as on the live page: "Is this legal?" (on click,
-    the live page opens (its content is already in the capture, hidden))
 ```
 
-1. Take one line. Open `<cap>/shots/live-behavior.json` (`live-behavior-390.json` for
-   the phone menu) and find its entries under `clicks`: the words that appeared, each
-   link of a menu with its address, and `picture`, the page with it open. **Look at the
-   picture** before you build a menu: the list says what is in it, the picture how it
-   is laid out. When the line says the links are "already in the build's markup,
-   hidden", the panel came with the capture: show it, do not build it again.
-2. Wire it in the project's framework, or in `js/site.js` and `css/fixes.css` for a
-   plain site. Keep the captured buttons and add behavior to them: the check finds a
-   part by its markup and its words.
-3. Run the check. A part passes only when it really opens: an accordion has to change its
-   section's height (taller when it opens; one that starts open and closes counts too), a
-   menu has to show the links. A flag that flips with nothing shown
-   is reported as such. Then open `<cap>/shots/build-behavior-open/` next to
-   `live-behavior-open/` and compare how each one looks open: no score covers that.
-4. Repeat until the interaction list says `all N match the live page`, or three tries have not
-   changed a line. Then report that part as not wired.
+1. Open the build and use the control. `window.__mmBehaviorState` in the browser
+   console lists what the script wired and what it could not find (`missing`). A
+   control goes missing when its button or the part it changes was edited or removed
+   after the capture: put the captured markup back, or wire that one yourself.
+2. To wire one yourself, open `<cap>/shots/live-behavior.json`
+   (`live-behavior-390.json` for the phone) and find its entry under `clicks`: the
+   words that appeared, each link of a menu with its address, and `picture`, the page
+   with it open. Write it in the project's framework, or in `js/site.js` and
+   `css/fixes.css` for a plain site, and take the control away from the script first:
+   put `data-mm-own` on its button in the markup (or on a parent, for every control
+   inside it).
+3. Run the check again. A part passes only when it really opens: an accordion has to
+   change its section's height, a menu has to show the links. Then open
+   `<cap>/shots/build-behavior-open/` next to `live-behavior-open/` and compare how
+   each one looks open: no score covers that.
+4. Stop after three tries that did not change a line, and report that part as not wired.
+
+What a copy is, so you can tell the user: a still of that state, taken at 1440 px and
+at 390 px. The build shows the wide one above 700 px and the phone one below. Text,
+links, pictures and layout are the live page's; an animation that played inside the
+panel is not, and a control that changes the whole page (a color theme, a language) is
+left out. When the user changes a text or a link in a section, a panel that was copied
+with it needs the same change: the copies are in `js/behavior-data.js`, which the next
+`assemble.mjs` run writes again from the record, so for a lasting change turn that
+control into real code.
 
 **Presence only** checks count carousels, forms, videos and embeds. They are not operated,
 submitted, or played, so a matching count does not prove that they work. Test them by hand
@@ -386,8 +430,9 @@ hover. The page is complete without them, and the capture has every element in i
 final, visible state. Fix a dead hover on a button or link (the line gives the values
 the live page changes to). Add scroll-in and the rest only if the user wants the motion.
 
-[references/behavior.md](references/behavior.md) has how each part is found and judged,
-and how to wire each one: accordion, tabs, dropdown, phone menu, carousel, form.
+[references/behavior.md](references/behavior.md) has how the record and the replay work,
+how each part is found and judged, and how to wire by hand what is left: carousel,
+form, or a control the record missed.
 
 ## 6. Media, head, links, and making it theirs
 

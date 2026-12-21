@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // place.mjs - put the captured sections into a framework project as components.
 //
-//   node place.mjs <capture folder> --out <components folder> [--as react|vue] [--prefix Landing] [--force]
+//   node place.mjs <capture folder> --out <components folder> [--as react|vue] [--prefix Landing] [--base clone/] [--force]
 //
 // An html capture (the default, and the complete one) becomes one component per
 // section that renders the section's markup exactly as returned, next to its
@@ -23,13 +23,20 @@
 // when the live page has been shot, and makes it the container the section's
 // @container rules answer to when the live page had one above it. The script prints the imports and the page
 // composition. Existing files are left alone unless --force is given.
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
+//
+// When the live page's controls were recorded (measure.mjs live), it also
+// writes behavior.js: imported once the sections are on the page, it makes the
+// menus, tabs, accordion items and view switches answer as on the live page,
+// from the copies taken there. --base is the public path the capture's files
+// are served from, the same one localize.mjs is given (default clone/).
+import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { fail, inheritedTextRule, parseArgs, scopeCss } from './lib.mjs'
+import { fileURLToPath } from 'node:url'
+import { fail, inheritedTextRule, parseArgs, publicBase, scopeCss } from './lib.mjs'
 
 const { flags, rest } = parseArgs(process.argv.slice(2), ['help', 'force'])
-if (flags.help || !rest[0] || !flags.out) fail('Usage: node place.mjs <capture folder> --out <components folder> [--as react|vue] [--prefix Landing] [--force]', flags.help ? 0 : 1)
+if (flags.help || !rest[0] || !flags.out) fail('Usage: node place.mjs <capture folder> --out <components folder> [--as react|vue] [--prefix Landing] [--base clone/] [--force]', flags.help ? 0 : 1)
 const capture = resolve(rest[0])
 const out = resolve(String(flags.out))
 if (!existsSync(join(capture, 'page.json'))) fail(`No page.json in ${capture} - run fetch-page.mjs first.`)
@@ -115,6 +122,30 @@ for (const s of page.sections) {
 
 await write('page.css', rules.join('\n') + '\n')
 
+// What each menu, tab, accordion item and view switch shows once it is used,
+// copied on the live page (behavior.mjs --states). Written again on every run.
+const base = publicBase(typeof flags.base === 'string' ? flags.base : 'clone/')
+const behaviorData = {}
+const behaviorFolders = []
+let recorded = 0
+if (page.framework === 'html') {
+  for (const [key, name] of [['wide', 'live-behavior-states'], ['phone', 'live-behavior-390-states']]) {
+    const file = join(capture, 'shots', `${name}.json`)
+    if (!existsSync(file)) continue
+    try {
+      behaviorData[key] = JSON.parse((await readFile(file, 'utf8')).split('mm-asset:').join(`${base}behavior/`).split('mm-local:').join(base))
+      if (existsSync(join(capture, 'shots', name))) behaviorFolders.push(join(capture, 'shots', name))
+      recorded = Math.max(recorded, behaviorData[key].controls.filter(c => c.regions || c.floats).length)
+    } catch { delete behaviorData[key] }
+  }
+}
+const wired = Object.keys(behaviorData).length > 0
+if (wired) {
+  await writeFile(join(out, 'behavior-data.js'), `// Written by place.mjs from the record of the live page, and written again on every run.\nif (typeof window !== 'undefined') window.__mmBehavior = ${JSON.stringify(behaviorData)};\n`)
+  await copyFile(fileURLToPath(new URL('./runtime/behavior.js', import.meta.url)), join(out, 'behavior-runtime.js'))
+  await writeFile(join(out, 'behavior.js'), `// The menus, tabs, accordion items and view switches of the live page, from the copies taken there.\n// Import this in the browser once the sections are on the page; it is safe to call again after they change.\nimport './behavior-data.js'\nimport './behavior-runtime.js'\n\nexport function startBehavior () {\n  if (typeof window !== 'undefined' && window.__mmBehaviorSetup) window.__mmBehaviorSetup()\n}\nstartBehavior()\n`)
+}
+
 const wide2 = Math.max(...placed.map(x => x.file.length))
 const attr = target === 'react' ? 'className' : 'class'
 const lines = [
@@ -130,6 +161,14 @@ const lines = [
   '',
   ...placed.map(p => (p.wrapped ? `<${p.name} />` : `<div ${attr}="mm-wrap mm-wrap-${p.order}"><${p.name} /></div>`)),
   '',
+  ...(wired
+    ? [
+        `Behavior: ${recorded} menus, tabs, accordion items and view switches answer as on the live page once behavior.js runs in the browser, after the sections are on the page:`,
+        target === 'react' ? "  useEffect(() => { import('./behavior.js') }, [])      (in a client component of the page)" : "  onMounted(() => import('./behavior.js'))              (in the page's <script setup>)",
+        ...(behaviorFolders.length ? [`  its pictures: copy the files in ${behaviorFolders.map(f => f.split(/[\\/]/).slice(-1)[0] + '/').join(' and ')} (under ${join(capture, 'shots')}) to the public folder as ${base}behavior/`] : []),
+        ''
+      ]
+    : []),
   'Next: copy the assets to the public folder, run localize.mjs over this folder, add design/fonts.css to the global styles',
   '(html captures already carry their font rules). The space between sections is not set: the score report lists it.'
 ]
